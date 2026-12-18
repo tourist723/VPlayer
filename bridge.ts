@@ -1,4 +1,4 @@
-import { Script, Path } from 'scripting'
+import { Script, Path, fetch as scriptingFetch, AbortController as ScriptingAbortController } from 'scripting'
 export type Source={file:string,name:string}
 export const builtIn:Source={file:'demo.py',name:'示例源'}
 // 源文件根目录。默认是随包的 sources/，但 Scripting「覆盖安装」会整体替换脚本容器，
@@ -44,9 +44,157 @@ function httpCfg():{ua:string,referer:string,proxyUrl:string,proxyMode:string,pr
  }catch(e){}
  return {ua:c.ua??'',referer:c.referer??'',proxyUrl:c.proxyUrl??'',proxyMode:c.proxyMode??'auto',proxyPerSource:c.proxyPerSource??{},policyPath}
 }
+export function httpHeaders():{ua:string,referer:string}{
+ const c=httpCfg()
+ return {ua:c.ua,referer:c.referer}
+}
+// 宿主原生 fetch：优先 scripting 导出的 fetch/AbortController（URLSession
+// 浏览器级 TLS 指纹）；宿主没有时回退 globalThis.fetch（离线 Node 测试靠
+// 这条）。不可用返回 null，失败抛错。
+const DEFAULT_UA='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+function hostFetch():any{
+ try{if(typeof scriptingFetch==='function')return scriptingFetch}catch(e){}
+ const f=(globalThis as any).fetch
+ return typeof f==='function'?f:null
+}
+function hostAbortController():any{
+ try{if(typeof ScriptingAbortController==='function')return ScriptingAbortController}catch(e){}
+ const AC=(globalThis as any).AbortController
+ return typeof AC==='function'?AC:null
+}
+function collectHeaders(resp:any):Record<string,string[]>{
+ const hdrs:Record<string,string[]>={}
+ try{
+  resp.headers?.forEach?.((v:string,k:string)=>{const key=String(k).toLowerCase();(hdrs[key]=hdrs[key]||[]).push(String(v))})
+ }catch(e){}
+ // Set-Cookie 不能合并成一行，单独拆行，保留每条 cookie 的原样。
+ try{
+  const cookies=resp.headers?.getSetCookie?.()
+  if(Array.isArray(cookies)&&cookies.length)hdrs['set-cookie']=cookies.map(String)
+ }catch(e){}
+ return hdrs
+}
+// 原生 fetch 的请求/响应形态与小工具：CMS 单源通道与自有抓取
+// （fetchUrl/fetchMany/播放预热）共用。
+export type RawResponse={status:number,url:string,headers:Record<string,string[]>,bodyText:string,bodyBytes:Uint8Array,durationMs?:number}
+export type RawRequest={url:string,method:string,headers:Record<string,string>,body:Uint8Array|null,timeoutMs:number}
+// 宿主没有 TextDecoder 的保证，手写 UTF-8 解码；非法序列以 � 占位不抛错。
+function utf8Decode(bytes:Uint8Array):string{
+ let out='',i=0
+ while(i<bytes.length){
+  const b=bytes[i]
+  let c=0,n=0
+  if(b<0x80){c=b;n=1}
+  else if((b&0xe0)===0xc0){c=b&0x1f;n=2}
+  else if((b&0xf0)===0xe0){c=b&0x0f;n=3}
+  else if((b&0xf8)===0xf0){c=b&0x07;n=4}
+  else{out+='�';i++;continue}
+  if(i+n>bytes.length){out+='�';break}
+  let ok=true
+  for(let k=1;k<n;k++){
+   const cb=bytes[i+k]
+   if((cb&0xc0)!==0x80){ok=false;break}
+   c=(c<<6)|(cb&0x3f)
+  }
+  if(!ok){out+='�';i++;continue}
+  out+=(c>0x10ffff||(c>=0xd800&&c<=0xdfff))?'�':String.fromCodePoint(c)
+  i+=n
+ }
+ return out
+}
+// 宿主没有 URL 类，手写拆解（只取重定向需要的 scheme/host/port/path）。
+function parseUrl(raw:string):{scheme:string,hostname:string,port:string,path:string,query:string,host:string}{
+ const m=String(raw??'').trim().match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?/)
+ if(!m)return {scheme:'',hostname:'',port:'',path:'/',query:'',host:''}
+ let authority=m[2]
+ const at=authority.lastIndexOf('@')
+ if(at>=0)authority=authority.slice(at+1)
+ let hostname=authority,port=''
+ const colon=authority.lastIndexOf(':')
+ if(colon>0&&/^\d+$/.test(authority.slice(colon+1))){hostname=authority.slice(0,colon);port=authority.slice(colon+1)}
+ const host=hostname.toLowerCase()
+ return {scheme:m[1].toLowerCase(),hostname:host,port,path:m[3]||'/',query:m[4]||'',host:host+(port?':'+port:'')}
+}
+// 重定向 Location 可能是相对地址：按当前 URL 补全（含 . / .. 段归一）。
+function resolveUrl(base:string,rel:string):string{
+ const r=String(rel??'').trim()
+ if(!r)return base
+ if(/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(r))return r
+ const b=parseUrl(base)
+ if(!b.scheme||!b.hostname)return r
+ const origin=b.scheme+'://'+b.hostname+(b.port?':'+b.port:'')
+ if(r.startsWith('//'))return b.scheme+':'+r
+ if(r.startsWith('/'))return origin+r
+ if(r.startsWith('?'))return origin+b.path+r
+ if(r.startsWith('#'))return origin+b.path+(b.query?'?'+b.query:'')+r
+ const dir=b.path.slice(0,b.path.lastIndexOf('/')+1)
+ const out:string[]=[]
+ for(const p of (dir+r).split('/')){
+  if(p==='.')continue
+  if(p==='..'){out.pop();continue}
+  out.push(p)
+ }
+ return origin+out.join('/')
+}
+export async function nativeFetchRaw(req:RawRequest):Promise<RawResponse|null>{
+ const nativeFetch=hostFetch()
+ if(!nativeFetch)return null
+ const timeoutMs=Math.min(Math.max(req.timeoutMs||20000,1000),60000)
+ const t0=Date.now()
+ let url=req.url
+ let method=(req.method||'GET').toUpperCase()
+ let body:any=req.body??undefined
+ const headers:Record<string,string>={...(req.headers||{})}
+ if(!Object.keys(headers).some(k=>k.toLowerCase()==='user-agent'))headers['User-Agent']=DEFAULT_UA
+ // 手动逐跳重定向：跨站剥 Authorization/Cookie、301/302/303 非 GET
+ // 降级 GET、最多 5 跳。
+ for(let hop=0;;hop++){
+  let timer:any=null;let signal:any=undefined
+  try{
+   const AC=hostAbortController()
+   if(AC){const ac=new AC();signal=ac.signal;timer=setTimeout(()=>{try{ac.abort()}catch(e){}},timeoutMs)}
+  }catch(e){}
+  let resp:any
+  try{
+   resp=await nativeFetch(url,{method,headers,body,signal,redirect:'manual'})
+  }finally{if(timer!==null)clearTimeout(timer)}
+  const status=Number(resp.status)||0
+  const location=(()=>{try{return resp.headers?.get?.('location')||resp.headers?.get?.('Location')||''}catch(e){return ''}})()
+  const isRedirect=[301,302,303,307,308].includes(status)&&!!location
+  if(!isRedirect){
+   const bodyBytes=new Uint8Array(await resp.arrayBuffer())
+   return {status,url:String(resp.url??url),headers:collectHeaders(resp),
+    bodyText:utf8Decode(bodyBytes),bodyBytes,durationMs:Date.now()-t0}
+  }
+  if(hop>=5)throw new Error('重定向次数过多（超过 5 跳）')
+  const next=resolveUrl(url,String(location))
+  const crossSite=parseUrl(next).host!==parseUrl(url).host
+  if(crossSite){
+   for(const k of Object.keys(headers)){
+    if(k.toLowerCase()==='authorization'||k.toLowerCase()==='cookie')delete headers[k]
+   }
+  }
+  if(status===303||((status===301||status===302)&&method!=='GET'&&method!=='HEAD')){
+   method='GET';body=undefined
+   for(const k of Object.keys(headers)){
+    if(k.toLowerCase()==='content-type'||k.toLowerCase()==='content-length')delete headers[k]
+   }
+  }
+  url=next
+ }
+}
+export function nativeFetchAvailable():boolean{
+ return !!hostFetch()
+}
 // 独立的 URL 抓取（不加载源文件，用于订阅列表抓取）。
 // timeoutMs 默认 20s；展开阶段传小超时（5s），避免某个坏 URL 拖死整个抓取。
 export async function fetchUrl(url:string,timeoutMs=20000):Promise<string>{
+ // 我们自己发的抓取（订阅/合集等）优先原生 fetch；失败或 HTTP 错误
+ // 回退 Python 通道（那边有重试/部分内容抢救/出口策略）。
+ try{
+  const native=await nativeFetchRaw({url,method:'GET',headers:{},body:null,timeoutMs})
+  if(native&&native.status>=200&&native.status<400)return native.bodyText
+ }catch(e){}
  const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'fetchUrl',args:[url],timeout:Math.round(timeoutMs/1000),http:httpCfg()})
  let timer:any=null
  const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','URL 抓取超过 '+String(Math.round(timeoutMs/1000))+' 秒')),timeoutMs)})
@@ -62,6 +210,34 @@ export async function fetchUrl(url:string,timeoutMs=20000):Promise<string>{
 // 批量抓取：一次 Python 进程内并发拉多个 URL（展开几百个订阅时逐个起进程会慢到分钟级）。
 // 返回与 urls 等长的数组，失败位置为 null（不抛错，调用方自行跳过）。
 export async function fetchMany(urls:string[],timeoutMs=12000,concurrency=12):Promise<Array<string|null>>{
+ // 原生并发抓取优先（并发数/单条超时与 Python 批量同口径）；失败项再走
+ // Python 批量回退，结果按原序号合并。整体截止与 Python 通道一致。
+ if(nativeFetchAvailable()&&urls.length){
+  const out:Array<string|null>=urls.map(()=>null)
+  const deadline=Date.now()+Math.max(30000,urls.length*300)
+  let next=0
+  const worker=async()=>{
+   while(next<urls.length){
+    const i=next++
+    if(Date.now()>deadline)return
+    try{
+     const native=await nativeFetchRaw({url:urls[i],method:'GET',headers:{},body:null,timeoutMs})
+     if(native&&native.status>=200&&native.status<400)out[i]=native.bodyText
+    }catch(e){}
+   }
+  }
+  await Promise.all(Array.from({length:Math.min(Math.max(1,concurrency),urls.length)},()=>worker()))
+  const failed=urls.map((u,i)=>out[i]===null?i:-1).filter(i=>i>=0)
+  if(!failed.length)return out
+  try{
+   const rest=await fetchManyPython(failed.map(i=>urls[i]),timeoutMs,concurrency)
+   failed.forEach((idx,k)=>{out[idx]=rest[k]??null})
+  }catch(e){}
+  return out
+ }
+ return fetchManyPython(urls,timeoutMs,concurrency)
+}
+async function fetchManyPython(urls:string[],timeoutMs=12000,concurrency=12):Promise<Array<string|null>>{
  const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'fetchMany',args:[urls],timeout:Math.round(timeoutMs/1000),concurrency,http:httpCfg()})
  const TIMEOUT=Math.max(30000,urls.length*300)
  let timer:any=null
@@ -267,7 +443,7 @@ export async function call(source:Source,operation:string,args:any[]=[]):Promise
  }
  if(!line){
   const raw=String(r?.output??'')
-  throw new SourceError('protocol','Python 未返回结果（'+String(raw.length)+' 字节输出）：'+raw.slice(-300))
+  throw new SourceError('protocol','Python 未返回结果（'+String((raw??'').length)+' 字节输出）：'+String(raw??'').slice(-300))
  }
  let out:any
  try{out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))}catch(e){throw new SourceError('protocol','结果行无法解析：'+String(e))}

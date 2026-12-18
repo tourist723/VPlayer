@@ -34,6 +34,11 @@ const must = (cond, message) => {
   if (!cond) throw new Error(message)
 }
 
+check('宿主 API：不用 scripting 未导出的 useMemo（真机白屏）', () => {
+  must(!/\buseMemo\s*\(/.test(index), 'index.tsx 用了 useMemo，scripting 不导出它，启动即白屏')
+  must(!/\buseCallback\s*\(/.test(index), 'index.tsx 用了 useCallback，scripting 未确认导出')
+})
+
 check('桥：返回结构与日志透传', () => {
   must(/export type CallResult=\{data:any,logs:string\}/.test(bridge), '缺少 CallResult={data,logs}')
   must(index.includes('pushDiag('), 'Python 日志没有透传到诊断')
@@ -132,14 +137,14 @@ check('内置示例源：离线、无真实站点', () => {
 })
 
 check('版本与文档口径一致', () => {
-  must(/const VER='1\.0\.2'/.test(index), 'VER 不是 1.0.2')
+  must(/const VER='1\.0\.3'/.test(index), 'VER 不是 1.0.3')
   must(/const BETA=false/.test(index), 'BETA 没关掉（界面会显示「测试版」）')
   must(scriptJson.version === VER_OF_INDEX, 'script.json 版本与 index.tsx 不一致')
-  must(scriptJson.description === '系统播放器统一、画中画与切后台自动进', 'script.json 描述没跟上本版')
+  must(scriptJson.description === '在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源', 'script.json 描述没跟上本版')
   must(readme.includes('**' + VER_OF_INDEX + '**'), 'README 没写当前版本号')
   must(!readme.includes('测试版'), 'README 还挂着「测试版」字样')
   must(changelog.includes('## 1.0.0 — 2026-12-13'), 'CHANGELOG 缺少 1.0.0')
-  must(changelog.includes('## 1.0.2'), 'CHANGELOG 缺少 1.0.2')
+  must(changelog.includes('## 1.0.3'), 'CHANGELOG 缺少 1.0.3')
 })
 
 check('公开仓库：不含别家项目、免责声明齐备', () => {
@@ -155,8 +160,7 @@ check('界面文案：版本页与使用说明', () => {
   must(/<Section title="关于">/.test(index) && /<Section title="使用说明">/.test(index), '设置页缺少关于/使用说明')
   const verAt = index.indexOf('<Section title="关于">')
   const verBlock = index.slice(verAt, index.indexOf('<Section title="使用说明">', verAt))
-  must(/本版 1\.0\.2/.test(verBlock), '版本页没写本版说明')
-  must(/能做什么/.test(verBlock) && /怎么上手/.test(verBlock), '版本页缺少功能概览与上手指引')
+  must(/影视源播放工作台/.test(verBlock), '版本页没写功能介绍')
   const helpAt = index.indexOf('<Section title="使用说明">')
   const help = index.slice(helpAt, index.indexOf('</Section>', helpAt))
   const bullets = (help.match(/· /g) || []).length
@@ -208,7 +212,7 @@ check('提示落点与说明同步', () => {
   must(index.includes("setNotice('去重完成：'"), '去重结果只进日志、源库看不到')
   // Tab 合并前的旧页名与旧位置指路不能再出现在界面、日志文案或 README。
   must(!/诊断页|请求页|下方诊断日志|本页上方配置代理|源库 → 坏源|在设置页填代理|代理三态|代理与请求头/.test(index + readme), '仍有旧页名/旧位置指路')
-  must(readme.includes('展开「全部源」后顶部一行五个按钮'), 'README 没说明源库五个工具按钮')
+  must(readme.includes('自检、检查、去重、重置、全删'), 'README 没说明源库工具')
 })
 
 check('搜索不再弹换源提示', () => {
@@ -270,12 +274,19 @@ check('直播 Tab 在源库后设置前：入口、分组/搜索/收藏/多线�
   must(index.includes('手动切换线路：') && index.includes('切换线路续播：'), '手动切换线路没有续播当前集')
   must(!index.includes('VideoPlaybackPlayer') && !index.includes('advPlayer'), '高级播放器已下架，不应残留')
   must(index.includes('markPlay(s.file,true)'), '系统播放器起播成功没有记播放成功标记（源标记会只降不升）')
-  must(index.includes('vhKeeperDeniedUntil') && !index.includes('keeperDenied=true'), '后台保活拒绝状态没有持久化（会反复弹升级提示）')
-  must(index.includes('simultaneousGesture={homeSwipe}') && index.includes("HOME_TABS=['home','category','result','history']"), '首页四段左右滑屏切换缺失')
+  must(index.includes('vhBkRejectedAt') && index.includes('shouldTouchBk') && !index.includes('keeperDenied=true'), '后台保活被拒状态没有持久化/释放仍无条件碰 BackgroundKeeper（会反复弹升级提示）')
+  must(index.includes('simultaneousGesture={homeSwipe}') && index.includes("HOME_TABS=['home','category','result','follow','history']"), '首页五段左右滑屏切换缺失')
   must(index.includes('const LIB_PAGE=50') && index.includes('const LIVE_PAGE=50'), '全部源/全部频道没有每页 50 条翻页')
   must(!index.includes('LIB_MAX') && !index.includes('LIVE_MAX'), '旧的一次最多列 N 条截断还在')
   must(!/\.open\([^)]*(maxReadConnections|forwardBufferDuration)/.test(index), '又加回了 TF 构建拒绝的播放选项')
   must(index.includes('canStartPictureInPictureAutomaticallyFromInline'), '系统播放器切后台自动画中画缺失')
+})
+
+check('示例源删除后禁止调用：静默跳过不报错', () => {
+  must(index.includes('function demoBlocked(') && index.includes('function purgeDeletedDemoRefs()'), '示例源禁止调用判定/引用清理缺失')
+  must(!index.includes("throw new SourceError('source','示例源已删除"), 'req 仍抛「示例源已删除」上屏')
+  must(index.includes('if(demoBlocked(s)){') && index.includes('diagDemoBlocked('), 'req 入口没有静默拦截已删除示例源')
+  must(!index.includes("Storage.set('sources',[bi,...valid])"), '启动清理仍把已删除示例源塞回源库')
 })
 
 check('站点合集导入：展开计数与直播引用分流', () => {

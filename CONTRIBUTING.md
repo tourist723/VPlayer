@@ -11,6 +11,10 @@ node  tests/check_workbench.mjs
 node  tests/check_cms.mjs
 node  tests/check_dedupe.mjs
 node  tests/check_labels.mjs
+node  tests/check_keepalive.mjs
+node  tests/check_extract.mjs
+node  tests/check_cmsrun.mjs
+node  tests/check_share.mjs
 
 python tools/scan_privacy.py   # 必须 0 命中
 ```

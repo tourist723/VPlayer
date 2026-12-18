@@ -5,10 +5,18 @@
 // 这里统一压成「短、单行、可辨识」的标签；完整原名仍保留在 episodes 里，
 // 播放提示与观看历史用的都是原名，不受显示影响。
 
-// 4 列 × 78pt = 312 + 3×8 间距 = 336，iPhone 上 List 内容区约 353，留余量。
+// 手机：4 列 × 78pt = 312 + 3×8 间距 = 336，iPhone 上 List 内容区约 353，留余量；48 集/页。
+// iPad 宽屏（场景宽 ≥700）：8 列、96 集/页，按钮宽按可用宽均分。
 export const EP_COLS=4
 export const EP_W=78
 export const EP_PAGE=48
+export const EP_COLS_WIDE=8
+export const EP_PAGE_WIDE=96
+export function epGrid(width:number):{cols:number,w:number,page:number}{
+ if(!(width>=700))return {cols:EP_COLS,w:EP_W,page:EP_PAGE}
+ const w=Math.max(EP_W,Math.floor((width-32-(EP_COLS_WIDE-1)*8)/EP_COLS_WIDE))
+ return {cols:EP_COLS_WIDE,w,page:EP_PAGE_WIDE}
+}
 
 function epNum(text:string):number{
  // 纯集号：第12集 / 12集 / 12 / EP12 / 第12话 / 更新至12集

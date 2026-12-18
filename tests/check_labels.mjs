@@ -1,6 +1,6 @@
 // 选集标签规范化的离线校验：直接跑 labels.ts（Node 22 strip-types），不依赖 iOS。
 // 用法：node tests/check_labels.mjs
-import {epLabel, lineLabel, epLabels, EP_COLS, EP_W, EP_PAGE} from '../labels.ts'
+import {epLabel, lineLabel, epLabels, epGrid, EP_COLS, EP_W, EP_PAGE, EP_COLS_WIDE, EP_PAGE_WIDE} from '../labels.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -82,6 +82,18 @@ check('网格宽度不超 iPhone List 内容区', () => {
   const width = EP_COLS * EP_W + (EP_COLS - 1) * 8
   if (width > 353) throw new Error(`4 列总宽 ${width}pt 超出内容区 ~353pt`)
   if (EP_PAGE < EP_COLS * 4) throw new Error('单页至少要铺 4 行，否则分页没意义')
+})
+
+check('剧集网格按设备：手机 4列/48集，iPad 8列/96集', () => {
+  const phone = epGrid(390)
+  eq(phone.cols, EP_COLS, '手机列数'); eq(phone.w, EP_W, '手机按钮宽'); eq(phone.page, 48, '手机每页')
+  eq(epGrid(0).page, 48, '宽度读不到回退手机')
+  eq(epGrid(699).page, 48, '窄分屏仍手机口径')
+  const pad = epGrid(820)
+  eq(pad.cols, EP_COLS_WIDE, 'iPad 列数'); eq(pad.page, 96, 'iPad 每页')
+  if (pad.w < EP_W) throw new Error('iPad 按钮宽不应小于手机')
+  if (pad.cols * pad.w + (pad.cols - 1) * 8 > 820 - 32) throw new Error('iPad 网格超宽')
+  eq(epGrid(1180).page, EP_PAGE_WIDE, '大 iPad 每页')
 })
 
 let passed = 0

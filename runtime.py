@@ -749,6 +749,23 @@ def main():
             result={'ok':True,'data':{'text':_fetch_text(url,timeout_sec,ua)},'logs':'','reused':False}
             print('VH_RESULT='+_dump(result))
             return
+        # 后台保活小窗素材落盘：视频以 base64 文本随仓库分发（文本快照进不了二进制），
+        # 前端把 .b64 写到 App 根目录后调这里解码成 .mp4。两条路径都必须落在
+        # allowDirs 白名单内，且只认 .b64 -> .mp4 这一种形态，不做通用文件写。
+        if req.get('operation')=='materializeKeepalive':
+            import base64 as _b64
+            src=os.path.realpath(str(req['args'][0]))
+            dst=os.path.realpath(str(req['args'][1]))
+            if not (_src_allowed(src) and _src_allowed(dst)
+                    and src.endswith('.b64') and dst.endswith('.mp4')):
+                raise ValueError('路径不合法')
+            with open(src,'r',encoding='utf-8') as f:
+                raw=_b64.b64decode(f.read())
+            with open(dst,'wb') as f:
+                f.write(raw)
+            result={'ok':True,'data':{'size':len(raw)},'logs':'','reused':False}
+            print('VH_RESULT='+_dump(result))
+            return
         # 源文件自检：确认每个源「读得到」。覆盖安装后源可能搬家或权限变化，
         # 用户只看到「一搜全失败」；这个操作把真实原因（不在白名单 / 不存在 / 打不开）直接列出来。
         if req.get('operation')=='checkSources':
