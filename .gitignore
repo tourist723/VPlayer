@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+
+# 打包产物与本地临时文件
+*.zip
+.screenshots/
+.tmp_diag/

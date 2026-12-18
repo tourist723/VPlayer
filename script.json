@@ -1,0 +1,9 @@
+{
+  "entry": "index.tsx",
+  "name": "VideoHub-Demo",
+  "icon": "play.rectangle.on.rectangle.fill",
+  "color": "#EF5038",
+  "version": "1.0.2",
+  "runInApp": true,
+  "description": "系统播放器统一、画中画与切后台自动进"
+}
