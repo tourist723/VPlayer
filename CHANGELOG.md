@@ -1,4 +1,9 @@
-# CHANGELOG
+# 更新日志
+
+## 1.0.4
+
+- 项目更名为 VPlayer（仓库与脚本名同步更新）；本地数据目录仍为 `Documents/VideoHub-Demo`，源库与配置不受影响。
+- 按 Scripting 官方发布规范调整：仓库 topic、双语描述、一键导入链接与 CI 验证工作流。
 
 遵循 Keep a Changelog 的结构，版本号用语义化版本。
 

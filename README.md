@@ -1,6 +1,6 @@
-# VideoHub-Demo
+# VPlayer
 
-**1.0.3** · 在 iPhone / iPad 的 [Scripting](https://scripting.fun) 里运行一个影视源播放应用：导入 `.py` / `.json` 源，
+**1.0.4** · 在 iPhone / iPad 的 [Scripting](https://scripting.fun) 里运行一个影视源播放应用：导入 `.py` / `.json` 源，
 浏览、搜索、选集、原生播放，全程不需要电脑和服务器。
 
 - 运行环境：iOS + Scripting（嵌入式 Python 3）
@@ -49,7 +49,7 @@
 
 ## 安装
 
-[一键导入到 Scripting](https://scripting.fun/import_scripts?urls=%5B%22https%3A%2F%2Fgithub.com%2Ftourist723%2FVideoHub-Demo%22%5D)
+[一键导入到 Scripting](https://scripting.fun/import_scripts?urls=%5B%22https%3A%2F%2Fgithub.com%2Ftourist723%2FVPlayer%22%5D)
 
 点上面的链接可直接导入到 Scripting；本仓库已按 Scripting 官方发布规范打 `scripting-script` topic，会被官方发现索引自动收录（第三方条目）。
 
@@ -57,7 +57,7 @@
 
 1. iPhone 安装 [Scripting](https://scripting.fun)。
 2. 在 Scripting 的脚本设置里添加远程脚本源，地址填本仓库：
-   `https://github.com/tourist723/VideoHub-Demo`
+   `https://github.com/tourist723/VPlayer`
 3. Scripting 会从仓库默认分支拉取脚本（根目录 `script.json` + `index.tsx`），
    并按远程源的自动更新间隔同步新版本；导入的源存在 App 根目录，更新脚本不会丢失。
 

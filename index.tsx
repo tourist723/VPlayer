@@ -25,7 +25,7 @@ const GS_KEEP=3
 // searchable: undefined=未探测, true=已确认可搜, false=已确认不可搜（连续2次失败才标记）。
 // failCount: 累计失败次数，偶发网络抖动不立即标记，避免误杀正常源。
 // 版本标记：关于页显示、能力标记迁移都以它为准（每次发版只改这一处）。
-const VER='1.0.3'
+const VER='1.0.4'
 // 发布开关：true 时界面与日志会在版本号前加「测试版」前缀（留给后续候选版）；
 // 正式版为 false，界面只显示干净版本号，别处一行都不用改。
 // 注意 VER 本身不要带中文：它还当源能力缓存的版本号用（capsVer），带前缀会让所有源重算一遍。
@@ -4914,7 +4914,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
  ]
  const aboutView=[
   <Section title="关于">
-   <Text font="caption">{'VideoHub-Demo '+VER_TAG}</Text>
+   <Text font="caption">{'VPlayer '+VER_TAG}</Text>
    <Text font="caption2" foregroundStyle="systemGray">影视源播放工作台：导入源、搜索、选集、播放与直播。长任务自动后台保活，切后台、熄屏不中断。</Text>
   </Section>,
   <Section title="使用说明">
@@ -4957,7 +4957,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
   <Tab title="首页" systemImage="house" value="home">
    <NavigationStack>
    <ZStack alignment="bottomTrailing">
-    <List key={'vhList'+String(listEpoch)} navigationTitle="VideoHub-Demo" navigationBarTitleDisplayMode="inline" toolbar={closeToolbar} simultaneousGesture={homeSwipe}>
+    <List key={'vhList'+String(listEpoch)} navigationTitle="VPlayer" navigationBarTitleDisplayMode="inline" toolbar={closeToolbar} simultaneousGesture={homeSwipe}>
      {playingView}
      {/* detailView 内部已处理：播放时只显示选集、隐藏详情。 */}
      {stage==='detail'?detailView:browseView}

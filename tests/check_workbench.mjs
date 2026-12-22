@@ -137,7 +137,7 @@ check('内置示例源：离线、无真实站点', () => {
 })
 
 check('版本与文档口径一致', () => {
-  must(/const VER='1\.0\.3'/.test(index), 'VER 不是 1.0.3')
+  must(/const VER='1\.0\.4'/.test(index), 'VER 不是 1.0.4')
   must(/const BETA=false/.test(index), 'BETA 没关掉（界面会显示「测试版」）')
   must(scriptJson.version === VER_OF_INDEX, 'script.json 版本与 index.tsx 不一致')
   must(scriptJson.description === '在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源', 'script.json 描述没跟上本版')
@@ -244,7 +244,7 @@ check('名称统一 VideoHub-Demo：旧目录只许出现在迁移代码里', ()
   must(!/Documents\/VideoHub(?!-Demo)/.test(code + docs.join('')), '仍有旧路径 Documents/VideoHub（迁移代码除外）')
   must(!/'VideoHub'/.test(code), "仍有旧目录名 'VideoHub' 字面量（迁移代码除外）")
   must(!/→ VideoHub →/.test(code + docs.join('')), '界面/文档路径指路仍是旧目录名')
-  must(index.includes('navigationTitle="VideoHub-Demo"'), '首页 navigationTitle 不是 VideoHub-Demo')
+  must(index.includes('navigationTitle="VPlayer"'), '首页 navigationTitle 不是 VPlayer')
   must(!/navigationTitle="VideoHub"/.test(index), 'navigationTitle 仍是旧名')
   must(index.includes('migrateLegacyAppDir') && index.includes('vhDirMigrated'), '缺少旧目录启动迁移或完成标记')
   const migAt = index.indexOf('await migrateLegacyAppDir()')

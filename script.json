@@ -1,9 +1,9 @@
 {
   "entry": "index.tsx",
-  "name": "VideoHub-Demo",
+  "name": "VPlayer",
   "icon": "play.rectangle.on.rectangle.fill",
   "color": "#EF5038",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "runInApp": true,
   "description": "在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源",
   "localizedDescriptions": {
