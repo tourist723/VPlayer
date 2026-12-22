@@ -1,0 +1,37 @@
+name: Validate Scripting script
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate script.json
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          d = json.load(open("script.json"))
+          for k in ("name", "icon", "color", "version"):
+              assert isinstance(d.get(k), str) and d[k].strip(), f"script.json missing {k}"
+          assert re.fullmatch(r"\d+\.\d+\.\d+", d["version"]), "version must be SemVer X.Y.Z"
+          entry = d.get("entry", "index.tsx")
+          assert os.path.isfile(entry), f"entry {entry} not found"
+          print("script.json OK:", d["name"], d["version"])
+          PY
+      - name: Privacy scan
+        run: python3 tools/scan_privacy.py
+      - name: Offline tests (Node)
+        run: for t in tests/*.mjs; do echo "== $t"; node "$t"; done
+      - name: Offline tests (Python)
+        run: for t in tests/*.py; do echo "== $t"; python3 "$t"; done
