@@ -25,7 +25,7 @@ const GS_KEEP=3
 // searchable: undefined=未探测, true=已确认可搜, false=已确认不可搜（连续2次失败才标记）。
 // failCount: 累计失败次数，偶发网络抖动不立即标记，避免误杀正常源。
 // 版本标记：关于页显示、能力标记迁移都以它为准（每次发版只改这一处）。
-const VER='1.0.4'
+const VER='1.0.5'
 // 发布开关：true 时界面与日志会在版本号前加「测试版」前缀（留给后续候选版）；
 // 正式版为 false，界面只显示干净版本号，别处一行都不用改。
 // 注意 VER 本身不要带中文：它还当源能力缓存的版本号用（capsVer），带前缀会让所有源重算一遍。
@@ -111,6 +111,21 @@ import {normKeeperSetting,planKeeper,fallbackKeeper,isBkDenied,shouldTouchBk,pip
 import {KEEPALIVE_MP4_B64,KEEPALIVE_MP4_SIZE} from './keepalive_asset'
 import {extractSourceSite,cleanSiteUrl,SourceSite} from './extract'
 import {cmsMetaFromBody,cmsRequest,isCmsFallback,CmsMeta} from './cmsrun'
+import {NEW_APP_DIR,LEGACY_APP_DIRS,LEGACY_STORAGE_KEYS,planDirMigration,summarizeMigration,planStorageKeyMigration} from './migrate'
+// Storage 键名迁移（vh* → vp*）：模块加载时同步执行，赶在任何 vp* 读取之前。
+// 旧键有值、新键无值才搬值；两边都有以新键为准。两种情况都删旧键，不留双份。
+// 目录迁移标记不在此列（见 migrate.ts 说明），由 migrateLegacyAppDir 单独处理。
+try{
+ const oldPresent:string[]=[],newPresent:string[]=[]
+ for(const [from,to] of LEGACY_STORAGE_KEYS){
+  if(Storage.get(from)!=null)oldPresent.push(from)
+  if(Storage.get(to)!=null)newPresent.push(to)
+ }
+ for(const step of planStorageKeyMigration(LEGACY_STORAGE_KEYS,oldPresent,newPresent)){
+  if(step.kind==='move')Storage.set(step.to,Storage.get(step.from))
+  if(step.kind!=='none')Storage.remove(step.from)
+ }
+}catch(e){}
 // 详情归一：健壮处理 list/str、HTML 实体、& 分隔兜底。
 function _unescape(s:any):string{
  const t=String(s??'')
@@ -273,7 +288,7 @@ async function sniffFromPage(page:string):Promise<{url:string,why:string}>{
 }
 // —— 日志导出用到的文件（只做这一件事）——
 // 屏幕上的日志只留 30 条，出 App 就没了；导出的目的是「从安装开始的全量」，
-// 所以每一行都追加到 Documents/VideoHub-Demo/logs/diag.log，导出按钮把它复制成带日期的文件。
+// 所以每一行都追加到 Documents/VPlayer/logs/diag.log，导出按钮把它复制成带日期的文件。
 // 注意：这些状态**必须写在组件外**。放 App() 里会随每次重渲染被重置成空串，
 // 导出读到的就是 0 行，而且每次落盘都用空串覆盖历史。
 const LOG_KEEP=8000
@@ -288,66 +303,75 @@ let logFlushing=false
 function logDirNow():string{
  try{
   const docs=String((FileManager as any).documentsDirectory??'')
-  return docs?Path.join(docs,'VideoHub-Demo','logs'):Path.join(Script.directory,'logs')
+  return docs?Path.join(docs,'VPlayer','logs'):Path.join(Script.directory,'logs')
  }catch(e){return Path.join(Script.directory,'logs')}
 }
 function logFilePath():string{return Path.join(logDirNow(),'diag.log')}
 // MIGRATION-OLD-PATH-BEGIN
-// 旧版 App 根目录叫 Documents/VideoHub，与脚本名 VideoHub-Demo 不一致；
-// 启动时（读日志/初始化源目录之前）把旧目录整体迁到 Documents/VideoHub-Demo：
-// sources/logs/live/share/net_policy.json 等逐文件移动。只在新目录为空/不存在时迁；
-// 上次迁到一半失败（vhDirMigrating 标记在）则续迁缺失文件、不覆盖已迁好的。
-// 全部迁完打 vhDirMigrated 标记不再重复；有文件失败则保留旧目录原样并报告，
-// 下次启动重试。落点仍是 App 根目录、不进 iCloud，铁律不变。
+// 1.0.5 起数据目录统一 Documents/VPlayer。旧目录有两个（由新到旧）：
+// Documents/VideoHub-Demo（1.0.4 及以前）、Documents/VideoHub（更早）。
+// 启动时（读日志/初始化源目录之前）把两个旧目录逐文件并入新目录：
+// sources/livetv/live/share/logs/net_policy.json/保活素材全部在内。
+// 决策在 migrate.ts 纯层：新目录不存在/为空则整体搬；两边都有以新目录
+// 为准、旧的只补缺不覆盖，logs/diag.log 撞名则旧历史拼前面；补完清理
+// 旧目录。标记用 vpDirMigrated/vpDirMigrating；旧标记 vhDirMigrated 只
+// 证明 VideoHub 已迁到 VideoHub-Demo，不能挡住本次迁移，迁完一并删除。
+// 有文件失败不阻断启动：dirMigrationIncomplete 置真、旧目录保留、下次
+// 重试，源清单据此不做缺失清理（源还在旧目录，不能当缺失剔除）。
 let dirMigrationPromise:Promise<string>|null=null
-// 迁移没迁完（失败/被新目录已有源挡下）时置真：启动自检据此保留源清单、
-// 不把还在旧目录里的源当缺失剔除，也不覆盖 _index.json。
 let dirMigrationIncomplete=false
 function migrateLegacyAppDir():Promise<string>{
  if(dirMigrationPromise)return dirMigrationPromise
  dirMigrationPromise=(async():Promise<string>=>{
   try{
-   if(Storage.get<boolean>('vhDirMigrated'))return ''
+   if(Storage.get<boolean>('vpDirMigrated'))return ''
    const docs=String((FileManager as any).documentsDirectory??'')
    if(!docs)return ''
-   const oldRoot=Path.join(docs,'VideoHub')
-   const newRoot=Path.join(docs,'VideoHub-Demo')
-   const resuming=!!Storage.get<boolean>('vhDirMigrating')
-   if(!(await FileManager.exists(oldRoot))){
-    if(resuming){Storage.set('vhDirMigrated',true);Storage.set('vhDirMigrating',false)}
-    return ''
-   }
+   const fm:any=FileManager as any
+   const newRoot=Path.join(docs,NEW_APP_DIR)
    const listNames=async(dir:string):Promise<string[]|null>=>{
     try{
-     const raw:any=await FileManager.readDirectory(dir)
+     const raw:any=await fm.readDirectory(dir)
      if(!Array.isArray(raw))return null
      return raw.map((n:any)=>String(typeof n==='string'?n:(n&&n.name)||'')).filter(Boolean)
     }catch(e){return null}
    }
-   if(!resuming&&(await FileManager.exists(newRoot))){
-    const newSrc=await listNames(Path.join(newRoot,'sources'))
-    const inUse=(newSrc??[]).filter(n=>/\.(py|js|json)$/i.test(n)&&n!=='_index.json'&&n!==builtIn.file)
-    if(inUse.length){ // 新目录已有源在用，不合并旧目录，避免已删源复活；但要明说，不能静默
-     dirMigrationIncomplete=true
-     return '升级迁移未执行：新目录 Documents/VideoHub-Demo 已有 '+String(inUse.length)+' 个源文件，旧目录 Documents/VideoHub 保留未合并；源清单未做缺失清理'
+   // 递归收集相对文件清单 + 子目录清单；任一目录读不出来记 unreadable，
+   // 调用方据此放弃本轮（看不清两边有什么就搬，可能覆盖新数据）。
+   const collect=async(root:string):Promise<{files:string[],dirs:string[],unreadable:boolean}>=>{
+    const files:string[]=[],dirs:string[]=[]
+    let unreadable=false
+    const walk=async(rel:string):Promise<void>=>{
+     const names=await listNames(rel?Path.join(root,rel):root)
+     if(!names){unreadable=true;return}
+     for(const name of names){
+      const childRel=rel?rel+'/'+name:name
+      const src=Path.join(root,childRel)
+      let isDir=false
+      try{isDir=typeof fm.isDirectory==='function'?!!(await fm.isDirectory(src)):!!(await listNames(src))}catch(e){}
+      if(isDir){dirs.push(childRel);await walk(childRel)}
+      else files.push(childRel)
+     }
     }
+    await walk('')
+    return {files,dirs,unreadable}
    }
-   Storage.set('vhDirMigrating',true)
-   let moved=0,failed=0
+   const legacyRoots:{name:string,root:string}[]=[]
+   for(const name of LEGACY_APP_DIRS){
+    const root=Path.join(docs,name)
+    if(await fm.exists(root))legacyRoots.push({name,root})
+   }
+   if(!legacyRoots.length){
+    // 旧目录已不在（全新安装或上次已迁完只差打标记）：收尾标记即可。
+    Storage.set('vpDirMigrated',true);Storage.set('vpDirMigrating',false)
+    try{Storage.remove('vhDirMigrated');Storage.remove('vhDirMigrating')}catch(e){}
+    return ''
+   }
+   Storage.set('vpDirMigrating',true)
    const moveFile=async(src:string,dst:string):Promise<boolean>=>{
-    const fm:any=FileManager as any
     try{
-     if(await fm.exists(dst)){
-      // 日志撞名（新目录先被一次落盘占住）：旧历史拼在前面，不删。
-      if(dst.endsWith('/logs/diag.log')){
-       try{
-        const oldText=String((await fm.readAsString(src))??'')
-        const newText=String((await fm.readAsString(dst))??'')
-        if(oldText&&newText.indexOf(oldText.slice(0,80))<0)await fm.writeAsString(dst,oldText+newText)
-       }catch(e){}
-      }
-      await fm.remove(src);return true
-     } // 续迁：已迁好的不覆盖
+     const parent=dst.slice(0,dst.lastIndexOf('/'))
+     if(parent)try{await fm.createDirectory(parent,true)}catch(e){}
      for(const m of ['rename','moveItem','move','renameItem']){
       if(typeof fm[m]==='function'){await fm[m](src,dst);return await fm.exists(dst)}
      }
@@ -364,36 +388,58 @@ function migrateLegacyAppDir():Promise<string>{
      return true
     }catch(e){return false}
    }
-   const walk=async(rel:string):Promise<void>=>{
-    const srcDir=rel?Path.join(oldRoot,rel):oldRoot
-    const dstDir=rel?Path.join(newRoot,rel):newRoot
-    const names=await listNames(srcDir)
-    if(!names){failed++;return}
-    try{await FileManager.createDirectory(dstDir,true)}catch(e){}
-    for(const name of names){
-     const childRel=rel?rel+'/'+name:name
-     const src=Path.join(oldRoot,childRel)
-     const fm:any=FileManager as any
-     let isDir=false
-     try{isDir=typeof fm.isDirectory==='function'?!!(await fm.isDirectory(src)):!!(await listNames(src))}catch(e){}
-     if(isDir){await walk(childRel);continue}
-     if(await moveFile(src,Path.join(newRoot,childRel)))moved++
-     else failed++
+   let moved=0,failed=0
+   const doneNames:string[]=[]
+   for(const legacy of legacyRoots){
+    const oldScan=await collect(legacy.root)
+    const newScan=(await fm.exists(newRoot))?await collect(newRoot):{files:[] as string[],dirs:[] as string[],unreadable:false}
+    if(oldScan.unreadable||newScan.unreadable){failed++;continue}
+    const plan=planDirMigration(oldScan.files,newScan.files)
+    let legacyFailed=0
+    for(const action of plan.actions){
+     const src=Path.join(legacy.root,action.rel)
+     const dst=Path.join(newRoot,action.rel)
+     let ok=false
+     if(action.kind==='move'){
+      ok=await moveFile(src,dst)
+      if(ok)moved++
+     }else if(action.kind==='merge-log'){
+      // 日志撞名：旧历史拼在新日志前面（已拼过的不重复拼），再删旧文件。
+      try{
+       const oldText=String((await fm.readAsString(src))??'')
+       const newText=String((await fm.readAsString(dst))??'')
+       if(oldText&&newText.indexOf(oldText.slice(0,80))<0)await fm.writeAsString(dst,oldText+newText)
+       await fm.remove(src);ok=true;moved++
+      }catch(e){ok=false}
+     }else{ // skip-existing：以新目录为准，旧副本随旧目录清理
+      try{await fm.remove(src);ok=true}catch(e){ok=false}
+     }
+     if(!ok)legacyFailed++
     }
-    // 子目录迁空后才删：remove 是递归删除，里面还有没迁成的文件时绝不能删。
+    // 子目录自深到浅、迁空才删：remove 是递归删除，里面还有没迁成的文件时绝不能删。
+    const dirsDeepFirst=oldScan.dirs.slice().sort((a,b)=>b.split('/').length-a.split('/').length)
+    for(const rel of dirsDeepFirst){
+     try{
+      const left=await listNames(Path.join(legacy.root,rel))
+      if(left&&!left.length)await fm.remove(Path.join(legacy.root,rel))
+     }catch(e){}
+    }
     try{
-     const left=await listNames(srcDir)
-     if(left&&!left.length)await FileManager.remove(srcDir)
+     const left=await listNames(legacy.root)
+     if(left&&!left.length)await fm.remove(legacy.root)
     }catch(e){}
+    failed+=legacyFailed
+    if(!legacyFailed)doneNames.push('Documents/'+legacy.name)
    }
-   await walk('')
-   if(failed>0){
+   const outcome=summarizeMigration(failed)
+   if(outcome.incomplete){
     dirMigrationIncomplete=true
-    return '升级迁移：旧目录 Documents/VideoHub 有 '+String(failed)+' 个文件没迁成（已迁 '+String(moved)+' 个），旧目录保留原样，下次启动重试；源文件仍可从旧目录找回'
+    return '升级迁移：旧目录有 '+String(failed)+' 个文件没迁成（已迁 '+String(moved)+' 个），旧目录保留原样，下次启动重试；源清单未做缺失清理，源文件仍可从旧目录找回'
    }
-   Storage.set('vhDirMigrated',true)
-   Storage.set('vhDirMigrating',false)
-   return '升级迁移：已把旧目录 Documents/VideoHub 整体迁到 Documents/VideoHub-Demo（'+String(moved)+' 个文件），源库/日志/分享文件都在新目录'
+   Storage.set('vpDirMigrated',true)
+   Storage.set('vpDirMigrating',false)
+   try{Storage.remove('vhDirMigrated');Storage.remove('vhDirMigrating')}catch(e){}
+   return '升级迁移：已把旧目录 '+doneNames.join('、')+' 并入 Documents/'+NEW_APP_DIR+'（搬移/合并 '+String(moved)+' 个文件），源库/日志/分享文件都在新目录'
   }catch(e){
    dirMigrationIncomplete=true
    return '升级迁移失败：'+String(e).slice(0,120)+'；旧目录保留原样，下次启动重试'
@@ -440,16 +486,16 @@ let keeperOn=false
 let keeperMode:'none'|'audio'|'pip'='none'
 // BackgroundKeeper 被拒时间戳：30 天内完全不再调用它（申请/查状态/停止都算，
 // 宿主对任何 BackgroundKeeper API 都可能弹 TF 提示），直接走小窗待命；
-// 期满才重试一次，申请成功清掉记录。旧键 vhKeeperDeniedUntil（7 天冷却
-// 到期时刻）迁移过来：被拒时刻 = 到期时刻 - 7 天。
+// 期满才重试一次，申请成功清掉记录。更早版本的 7 天冷却键（到期时刻，
+// 已由启动键名迁移统一到 vp*）迁移过来：被拒时刻 = 到期时刻 - 7 天。
 let keeperBkRejectedAt=0
 try{
- keeperBkRejectedAt=Number(Storage.get('vhBkRejectedAt')??0)||0
+ keeperBkRejectedAt=Number(Storage.get('vpBkRejectedAt')??0)||0
  if(!keeperBkRejectedAt){
-  const until=Number(Storage.get('vhKeeperDeniedUntil')??0)||0
+  const until=Number(Storage.get('vpKeeperDeniedUntil')??0)||0
   if(until>Date.now()){
    keeperBkRejectedAt=until-7*24*3600*1000
-   Storage.set('vhBkRejectedAt',keeperBkRejectedAt)
+   Storage.set('vpBkRejectedAt',keeperBkRejectedAt)
   }
  }
 }catch(e){}
@@ -458,11 +504,11 @@ try{
 let keeperBkMaybeOn=false
 function keeperDeny(){
  keeperBkRejectedAt=Date.now()
- try{Storage.set('vhBkRejectedAt',keeperBkRejectedAt)}catch(e){}
+ try{Storage.set('vpBkRejectedAt',keeperBkRejectedAt)}catch(e){}
 }
 function keeperClearDeny(){
  keeperBkRejectedAt=0
- try{Storage.set('vhBkRejectedAt',0)}catch(e){}
+ try{Storage.set('vpBkRejectedAt',0)}catch(e){}
 }
 function keeperSetting():KeeperSetting{
  // 保活固定自动：优先无感音频，不可用自动小窗；不再提供设置面板。
@@ -522,13 +568,13 @@ function KeepAlivePipView(){
   if(st.assetPath)return st.assetPath
   const docs=String((FileManager as any).documentsDirectory??'')
   if(!docs)return ''
-  const dir=Path.join(docs,'VideoHub-Demo')
+  const dir=Path.join(docs,'VPlayer')
   const mp4=Path.join(dir,'keepalive.mp4')
   try{
    await FileManager.createDirectory(dir,true)
    // 完整性标记：上次落盘成功且大小对得上才复用，避免半截文件被当成好素材反复失败。
    let ok=false
-   try{ok=(await FileManager.exists(mp4))&&Number(Storage.get('vhKeepaliveAssetSize')??0)===KEEPALIVE_MP4_SIZE}catch(e){}
+   try{ok=(await FileManager.exists(mp4))&&Number(Storage.get('vpKeepaliveAssetSize')??0)===KEEPALIVE_MP4_SIZE}catch(e){}
    if(!ok){
     const b64=Path.join(dir,'keepalive.b64')
     await FileManager.writeAsString(b64,KEEPALIVE_MP4_B64)
@@ -537,7 +583,7 @@ function KeepAlivePipView(){
     const line=String(r?.output??'').split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
     const out=line?JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10)):null
     if(!out||out.ok!==true||Number(out.data?.size)!==KEEPALIVE_MP4_SIZE)throw new Error('素材落盘失败')
-    try{Storage.set('vhKeepaliveAssetSize',KEEPALIVE_MP4_SIZE)}catch(e){}
+    try{Storage.set('vpKeepaliveAssetSize',KEEPALIVE_MP4_SIZE)}catch(e){}
     try{await FileManager.remove(b64)}catch(e){}
    }
    st.assetPath=mp4
@@ -752,7 +798,7 @@ function App(){
   let cancelled=false
   void (async()=>{
    let cache:Record<string,any>={}
-   try{cache=thaw(Storage.get('vhSourceSites2')??{})}catch(e){}
+   try{cache=thaw(Storage.get('vpSourceSites2')??{})}catch(e){}
    const out:Record<string,SourceSite>={}
    let dirty=false
    for(let i=0;i<files.length;i+=24){
@@ -774,7 +820,7 @@ function App(){
    }
    // 源库里已删掉的文件，缓存一并清掉，不越攒越大。
    Object.keys(cache).forEach(f=>{if(files.indexOf(f)<0){delete cache[f];dirty=true}})
-   if(dirty){try{Storage.set('vhSourceSites2',cache)}catch(e){}}
+   if(dirty){try{Storage.set('vpSourceSites2',cache)}catch(e){}}
    if(!cancelled){
     siteSigRef.current=sig
     setSiteMap(out)
@@ -844,7 +890,7 @@ const [vsOpen,setVsOpen]=useState(false)
  const [referer,setReferer]=useState(storedHttp.referer??'')
  const proxyUrl=''
  const proxyMode='direct'
- const [searchScope,setSearchScope]=useState(String(Storage.get('vhScope')??'quality'))
+ const [searchScope,setSearchScope]=useState(String(Storage.get('vpScope')??'quality'))
  const [message,setMessage]=useState('选择来源后浏览首页或搜索。导入的 Python 文件会在本机执行，仅导入可信文件。')
  // 操作被前置条件挡住时的可见提示（关键词为空 / 没有源）。之前只写诊断日志，
  // 用户点「全源搜索」看不出任何变化，以为按钮坏了。
@@ -1129,23 +1175,23 @@ function showLogPath(){
  function docSrcDir():string{
   try{
    const docs=String((FileManager as any).documentsDirectory??'')
-   return docs?Path.join(docs,'VideoHub-Demo','sources'):''
+   return docs?Path.join(docs,'VPlayer','sources'):''
   }catch(e){return ''}
  }
  // 流式通道的落盘目录：**必须放在脚本容器之外**。
  // 早先试过把 .vh_live_*.jsonl 写在 Script.directory 里：真机上整批 40s 通 0、
  // 连一行阶段标记都没写出来 —— 最可能的原因是往脚本目录里新建文件触发了宿主的
  // 目录监听/重编译，正在跑的那次 Python 调用的回调就再也没回来。
- // Documents/VideoHub-Demo 是前端一直在写（sources/_index.json）的地方，已验证安全。
+ // Documents/VPlayer 是前端一直在写（sources/_index.json）的地方，已验证安全。
  function docLiveDir():string{
   try{
    const docs=String((FileManager as any).documentsDirectory??'')
-   return docs?Path.join(docs,'VideoHub-Demo','live'):''
+   return docs?Path.join(docs,'VPlayer','live'):''
   }catch(e){return ''}
  }
  // 同步先认一次：Documents 是同步属性，渲染时就可用；createDirectory 是异步的，
  // 放在 initSourceDir 里补。这样第一次渲染起的路径拼接就已经指向持久目录。
- // 源的权威副本只存一份，在 App 根目录的持久存档（Documents/VideoHub-Demo/sources）。
+ // 源的权威副本只存一份，在 App 根目录的持久存档（Documents/VPlayer/sources）。
  // Python 运行时读的是临时目录里的运行副本（temporaryDirectory，本机沙盒、
  // 不进 iCloud、系统可随时回收，缺了就从存档重新同步）。
  // 为什么不让 Python 直接读存档：真机实测源能加载但搜索返回 0 条，
@@ -1159,7 +1205,7 @@ function showLogPath(){
   if(RUN_DIR)return RUN_DIR
   try{
    const tmp=String((FileManager as any).temporaryDirectory??'')
-   if(tmp)RUN_DIR=Path.join(tmp,'VideoHub-DemoRun','sources')
+   if(tmp)RUN_DIR=Path.join(tmp,'VPlayerRun','sources')
   }catch(e){}
   return RUN_DIR||srcDirNow()
  }
@@ -1386,7 +1432,7 @@ function showLogPath(){
   return {adopted:plan.adopt,pruned}
  }
  // —— 源文件缺失检测 ——
- // 源正文只落在本地存档目录（Documents/VideoHub-Demo/sources），不再往 Storage 里
+ // 源正文只落在本地存档目录（Documents/VPlayer/sources），不再往 Storage 里
  // 备份一份正文。清单条目还在、文件却没了（手动删过 / 目录被清）时，
  // 启动与全源搜索前先把这类条目挑出来剔除或跳过，不让它们在 Python 里
  // 逐个 FileNotFoundError。
@@ -1508,8 +1554,8 @@ const [libExpanded,setLibExpanded]=useState(false)
 const [siteOpen,setSiteOpen]=useState(false)
 const [sitePage,setSitePage]=useState(0)
 const [siteFilter,setSiteFilter]=useState('')
-const [siteFavs,setSiteFavs]=useState<Array<{site:string,name:string}>>(()=>{try{return thaw(Storage.get('vhSiteFavs')??[])}catch(e){return []}})
-const [siteImported,setSiteImported]=useState<Array<{site:string,name:string}>>(()=>{try{return thaw(Storage.get('vhSiteImported')??[])}catch(e){return []}})
+const [siteFavs,setSiteFavs]=useState<Array<{site:string,name:string}>>(()=>{try{return thaw(Storage.get('vpSiteFavs')??[])}catch(e){return []}})
+const [siteImported,setSiteImported]=useState<Array<{site:string,name:string}>>(()=>{try{return thaw(Storage.get('vpSiteImported')??[])}catch(e){return []}})
 const [favImportOpen,setFavImportOpen]=useState(false)
 const [favImportText,setFavImportText]=useState('')
 const [favNameText,setFavNameText]=useState('')
@@ -1534,7 +1580,7 @@ const [shareConfirm,setShareConfirm]=useState(false)
 const [shareCount,setShareCount]=useState(0)
 const sharePendingRef=useRef<any>(null) // 确认弹窗前预打包好的分享包，计数与实际分享同一份
  // —— 直播源 ——
- // 频道表只存 App 根目录 Documents/VideoHub-Demo/livetv/playlists.json，
+ // 频道表只存 App 根目录 Documents/VPlayer/livetv/playlists.json，
  // 与导入源同一铁律：不进 iCloud、不进脚本容器；Documents 不可用时只留内存并明说。
  const [livePlaylists,setLivePlaylists]=useState<LivePlaylist[]>([])
  const [liveFavs,setLiveFavs]=useState<string[]>([])
@@ -1556,7 +1602,7 @@ const sharePendingRef=useRef<any>(null) // 确认弹窗前预打包好的分享�
  function liveDirNow():string{
   try{
    const docs=String((FileManager as any).documentsDirectory??'')
-   return docs?Path.join(docs,'VideoHub-Demo','livetv'):''
+   return docs?Path.join(docs,'VPlayer','livetv'):''
   }catch(e){return ''}
  }
  async function persistLive(playlists:LivePlaylist[],favs:string[]):Promise<boolean>{
@@ -1773,17 +1819,17 @@ const [playing,setPlaying]=useState(false)
  const detailTaskSeq=useRef(0)
  const [historyList,setHistoryList]=useState<HistoryEntry[]>(thaw(Storage.get<HistoryEntry[]>('history')??[]))
  // 搜索历史：去重、最近在前、上限 20；点词填入并直接全源搜索。
- const [searchHist,setSearchHist]=useState<string[]>(thaw(Storage.get<string[]>('vhSearchHistory')??[]))
+ const [searchHist,setSearchHist]=useState<string[]>(thaw(Storage.get<string[]>('vpSearchHistory')??[]))
  function recordSearchHist(key:string){
   const k=key.trim();if(!k)return
   const next=[k,...searchHist.filter(x=>x!==k)].slice(0,20)
-  Storage.set('vhSearchHistory',next);setSearchHist(next)
+  Storage.set('vpSearchHistory',next);setSearchHist(next)
  }
  // 追剧收藏：Storage 持久化，最新收藏在前。
- const [followList,setFollowList]=useState<FollowEntry[]>(thaw(Storage.get<FollowEntry[]>('vhFollow')??[]))
+ const [followList,setFollowList]=useState<FollowEntry[]>(thaw(Storage.get<FollowEntry[]>('vpFollow')??[]))
  // ref 镜像：进度落盘每 5 秒只写 Storage 不 setState，靠 ref 保证后续收藏/取消不拿旧表覆盖进度。
- const followRef=useRef<FollowEntry[]>(thaw(Storage.get<FollowEntry[]>('vhFollow')??[]))
- function saveFollow(next:FollowEntry[]){followRef.current=next;Storage.set('vhFollow',next);setFollowList(next)}
+ const followRef=useRef<FollowEntry[]>(thaw(Storage.get<FollowEntry[]>('vpFollow')??[]))
+ function saveFollow(next:FollowEntry[]){followRef.current=next;Storage.set('vpFollow',next);setFollowList(next)}
  // 追剧打开时定位到的集（线路+集名）：选集区高亮标记，换剧/换源后失效靠 file+vodId 对照。
  const [followMark,setFollowMark]=useState<{file:string,vodId:string,flag:string,epName:string}|null>(null)
  // 播放进度同步进追剧条目：记源、线路 flag、线路内序号、集名与位置；没收藏的剧不建条目。
@@ -1799,7 +1845,7 @@ const [playing,setPlaying]=useState(false)
   next[idx]={...cur[idx],title:a.title||cur[idx].title,sourceName:a.source.name,
    epIndex:a.index,epName:ep.name,flag,lineIndex:lineIndex>=0?lineIndex:undefined,
    seconds:playPosition(),updatedAt:Date.now()}
-  followRef.current=next;Storage.set('vhFollow',next)
+  followRef.current=next;Storage.set('vpFollow',next)
   if(commit)setFollowList(next)
  }
  const resume=historyList[0]??null
@@ -1858,7 +1904,7 @@ const [playing,setPlaying]=useState(false)
  //   3. 逐个确认文件在，缺失的条目剔出源库（正文只存本地存档，不再有 Storage 备份）。
  useEffect(()=>{
   void (async()=>{
-   // 先迁旧目录（Documents 旧名 → VideoHub-Demo），再读历史日志，
+   // 先迁旧目录（Documents 旧名 → VPlayer），再读历史日志，
    // 否则新目录先被日志占住、旧目录的源就迁不过来了。
    const migReport=await migrateLegacyAppDir()
    // 先把历史日志读回来，后面每行都往它后面追加（不读就写会把上次的记录覆盖掉）。
@@ -3111,7 +3157,7 @@ async function crossSearchInner(force:boolean,markKeeperStarted:()=>void,keyOver
    return Math.ceil(n/eff)*PER_SOURCE+4
   }
   // 流式文件是过程产物：搜索前后各扫一次，别让它们长期堆着
-  // （一批一个文件，一次全源搜索十个左右）。目录改成 Documents/VideoHub-Demo/live，
+  // （一批一个文件，一次全源搜索十个左右）。目录改成 Documents/VPlayer/live，
   // 与脚本容器分开 —— 早先写在 Script.directory 里，真机上整批无输出。
   const clearLive=async()=>{
    if(!LIVE_ON)return
@@ -3757,7 +3803,7 @@ function srcStations():Array<{v:any,nm:string,ms:number}>{
 async function switchSource(v:any){
  const file=String(v?.file??'')
  if(demoBlockedFile(file)){diagDemoBlocked('播放中换源');return}
- const tried=((globalThis as any).__vhTriedFiles??=((globalThis as any).__vhTriedFiles=new Set<string>())) as Set<string>
+ const tried=((globalThis as any).__vpTriedFiles??=((globalThis as any).__vpTriedFiles=new Set<string>())) as Set<string>
  if(active.current)tried.add(active.current.source.file)
  tried.add(file)
  const src=sources.find(s=>s.file===file)
@@ -4162,7 +4208,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
    </HStack>
    {/* 搜索进行中：刷新 / 搜索 / 全源搜索 / 换源 四个键整体消失（进度与停止在顶部「工作台」段，
         四段都能看见）。这四个键在搜索期间本来全是 disabled，摆着只会让人反复去点。 */}
-   {busy.result?null:<Picker title="搜索范围" pickerStyle="menu" value={searchScope} onChanged={(v:string)=>{setSearchScope(v);Storage.set('vhScope',v)}}>
+   {busy.result?null:<Picker title="搜索范围" pickerStyle="menu" value={searchScope} onChanged={(v:string)=>{setSearchScope(v);Storage.set('vpScope',v)}}>
     <Text tag="quality">优质源</Text>
     <Text tag="all">所有源</Text>
    </Picker>}
@@ -4182,7 +4228,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
     <HStack spacing={8}>
      <Text font="caption" foregroundStyle="systemGray">搜索历史</Text>
      <Spacer/>
-     <Button title="清除" buttonStyle="bordered" controlSize="small" role="destructive" action={()=>{Storage.set('vhSearchHistory',[]);setSearchHist([]);pushDiag('搜索历史已清除')}}/>
+     <Button title="清除" buttonStyle="bordered" controlSize="small" role="destructive" action={()=>{Storage.set('vpSearchHistory',[]);setSearchHist([]);pushDiag('搜索历史已清除')}}/>
     </HStack>
     {chunk(searchHist,4).map((row,ri)=><HStack key={'sh'+String(ri)} spacing={8}>
      {row.map(w=><Button key={w} title={w.length>8?w.slice(0,8)+'…':w} buttonStyle="bordered" controlSize="small" action={()=>{setQuery(w);setHomePick(false);void task('result',()=>crossSearch(false,w))}}/>)}
@@ -4450,7 +4496,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
  // 同名源重新导入时旧文件留作孤儿在存档目录里，扫目录打包会把孤儿也算进去，
  // 分享数就比源库多（库里与分享计数不一致）。未登记的孤儿文件不打包、日志注明跳过数；
  // 清单读不到才回退目录扫描并明说。
- // 导出文件落 App 根目录 Documents/VideoHub-Demo/share/（不在 iCloud，源库文件本身不动），
+ // 导出文件落 App 根目录 Documents/VPlayer/share/（不在 iCloud，源库文件本身不动），
  // 再用系统分享面板把文件发出去；对方用「导入源文件」选它即可导入全部源。
  const vaultSourceFiles=async():Promise<string[]>=>{
   const gone=new Set<string>(thaw(Storage.get<string[]>('srcDeleted')??[]))
@@ -4499,8 +4545,8 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
   if(!bundle.count){setNotice('源库里还没有导入的源，先导入再分享');return}
   const text=JSON.stringify(bundle)
   const docs=String((FileManager as any).documentsDirectory??'')
-  const dir=docs?Path.join(docs,'VideoHub-Demo','share'):''
-  const file=dir?Path.join(dir,'videohub-sources.json'):''
+  const dir=docs?Path.join(docs,'VPlayer','share'):''
+  const file=dir?Path.join(dir,'vplayer-sources.json'):''
   if(dir){await FileManager.createDirectory(dir,true);await FileManager.writeAsString(file,text)}
   // 对账：清单源数 vs 打包源数，与源库显示一致；目录里未登记的孤儿文件
   // （同名重导入留下的旧文件）不打包，跳过数单独注明。
@@ -4515,7 +4561,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
   if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('分享源库：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
   const warn=missing?'注意：'+String(missing)+' 个源文件读不到/为空未打包。':''
   setNotice(warn+(shared?'已分享导出文件（共 '+String(bundle.count)+' 个源），对方在源库「导入源文件」选它即可导入全部源'
-   :'导出文件已生成（共 '+String(bundle.count)+' 个源，文件 App → Scripting → Documents → VideoHub-Demo → share → videohub-sources.json），发给对方后在源库「导入源文件」选它即可'))
+   :'导出文件已生成（共 '+String(bundle.count)+' 个源，文件 App → Scripting → Documents → VPlayer → share → vplayer-sources.json），发给对方后在源库「导入源文件」选它即可'))
   setTimeout(()=>{setProgress(null);setProgressLabel('')},1500)
  }
  // 源链接抽屉：点链接用系统浏览器打开源站；打不开就把链接复制到剪贴板并说明。
@@ -4533,7 +4579,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
  }
  // 用户收藏的站点链接：自行导入，与脚本解析的分开显示；
  // 导入的链接就算已在解析列表里，也只加进收藏、不从原处移除。
- const saveSiteFavs=(list:Array<{site:string,name:string}>)=>{setSiteFavs(list);try{Storage.set('vhSiteFavs',list)}catch(e){}}
+ const saveSiteFavs=(list:Array<{site:string,name:string}>)=>{setSiteFavs(list);try{Storage.set('vpSiteFavs',list)}catch(e){}}
  // 收藏名称拉取源站主页标题，不拿链接/域名凑数；拉不到才保留原名。
  // 站点形态多：https 不通试 http、无 www 试 www，标题认 <title> 与 og:site_name/og:title。
  const fillFavTitles=async(list:Array<{site:string,name:string}>)=>{
@@ -4568,7 +4614,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
   if(!titles.size)return
   setSiteFavs(prev=>{
    const next=prev.map(f=>titles.has(f.site)?{site:f.site,name:titles.get(f.site) as string}:f)
-   try{Storage.set('vhSiteFavs',next)}catch(e){}
+   try{Storage.set('vpSiteFavs',next)}catch(e){}
    return next
   })
  }
@@ -4599,7 +4645,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
  // 导入源链接清单（分类导入）：收藏的与当前收藏对比，存在跳过、不存在加入收藏；
  // 脚本源站的与当前列表（解析出的 + 已导入的）对比，存在跳过、不存在导入到列表最上方，
  // 左侧感叹号提醒「这个源站没有对应的视频源在源库中」。
- const saveSiteImported=(list:Array<{site:string,name:string}>)=>{setSiteImported(list);try{Storage.set('vhSiteImported',list)}catch(e){}}
+ const saveSiteImported=(list:Array<{site:string,name:string}>)=>{setSiteImported(list);try{Storage.set('vpSiteImported',list)}catch(e){}}
  const importSiteList=async()=>{
   const paths=await DocumentPicker.pickFiles({allowsMultipleSelection:false})
   const file=(paths||[])[0]
@@ -4647,14 +4693,14 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
    ...siteGroups.groups.map(g=>g.names[0]+(g.names.length>1?'（等 '+String(g.names.length)+' 个源）':'')+'\t'+g.site),
    ...siteGroups.unparsed.map(n=>n+'\t未解析')]
   const docs=String((FileManager as any).documentsDirectory??'')
-  const dir=docs?Path.join(docs,'VideoHub-Demo','share'):''
-  const file=dir?Path.join(dir,'videohub-source-links.txt'):''
+  const dir=docs?Path.join(docs,'VPlayer','share'):''
+  const file=dir?Path.join(dir,'vplayer-source-links.txt'):''
   if(dir){await FileManager.createDirectory(dir,true);await FileManager.writeAsString(file,lines.join('\n')+'\n')}
   const SS=(globalThis as any).ShareSheet??(ScriptingNS as any).ShareSheet
   let shared=false
   if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('导出源链接：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
   pushDiag('导出源链接清单：收藏 '+String(siteFavs.length)+' 条 + 解析去重 '+String(siteGroups.groups.length)+' 条，文件 '+(file||'未落盘'))
-  setNotice(shared?'已导出源链接清单（收藏 '+String(siteFavs.length)+' + 解析 '+String(siteGroups.groups.length)+' 条）':'清单已生成（文件 App → Scripting → Documents → VideoHub-Demo → share → videohub-source-links.txt）')
+  setNotice(shared?'已导出源链接清单（收藏 '+String(siteFavs.length)+' + 解析 '+String(siteGroups.groups.length)+' 条）':'清单已生成（文件 App → Scripting → Documents → VPlayer → share → vplayer-source-links.txt）')
  }
  // 切换当前源（源库页里点源名）：留在源库，只把列表收起来。
  // 不切 Tab：TabView 的选中在按钮动作里改不动，别假装切了。
@@ -4901,7 +4947,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
    </HStack>
    {/* 只给「主界面怎么点进去」：沙盒绝对路径用户根本走不到，
         写在界面上只会让人以为要去输地址。 */}
-   {logTip?<Text font="caption">Scripting 主界面 → 更多 → 浏览应用文件 → App 根目录 → Documents → VideoHub-Demo → logs</Text>:null}
+   {logTip?<Text font="caption">Scripting 主界面 → 更多 → 浏览应用文件 → App 根目录 → Documents → VPlayer → logs</Text>:null}
    {diagLog.slice(0,4).map((l,i)=>{
     // 错误/失败/超时这类用红色，其余常规条目保持默认色。
     const bad=/错误|失败|异常|超时|Error|Exception|timeout|403|502/i.test(l)
@@ -4957,7 +5003,7 @@ const siteTotal=sources.filter(s=>s.file!==bi.file).length
   <Tab title="首页" systemImage="house" value="home">
    <NavigationStack>
    <ZStack alignment="bottomTrailing">
-    <List key={'vhList'+String(listEpoch)} navigationTitle="VPlayer" navigationBarTitleDisplayMode="inline" toolbar={closeToolbar} simultaneousGesture={homeSwipe}>
+    <List key={'vpList'+String(listEpoch)} navigationTitle="VPlayer" navigationBarTitleDisplayMode="inline" toolbar={closeToolbar} simultaneousGesture={homeSwipe}>
      {playingView}
      {/* detailView 内部已处理：播放时只显示选集、隐藏详情。 */}
      {stage==='detail'?detailView:browseView}

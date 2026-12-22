@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.0.5 — 2026-12-22
+
+- 内部命名统一为 VPlayer：本地数据目录改为 `Documents/VPlayer`，运行目录、分享文件名
+  （`vplayer-sources.json` / `vplayer-source-links.txt`）与分享包标记、Storage 键（`vp*`）同步更名。
+- 旧数据自动迁移：首次启动把旧目录 `Documents/VideoHub-Demo` 与更早的 `Documents/VideoHub`
+  逐文件并入新目录（源库、直播表、日志、分享文件、网络策略与保活素材都在内），
+  两边都有时以新目录为准、旧的只补缺不覆盖，日志历史合并保留；迁移失败不阻断启动，
+  旧目录保留并在下次启动重试。旧版导出的分享包仍可导入。
+
 ## 1.0.4
 
 - 项目更名为 VPlayer（仓库与脚本名同步更新）；本地数据目录仍为 `Documents/VideoHub-Demo`，源库与配置不受影响。

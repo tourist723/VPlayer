@@ -36,7 +36,7 @@ from . import packages  # noqa: F401
 
 __version__ = '2.32.0'
 __title__ = 'requests'
-__author__ = 'VideoHub-Demo shim'
+__author__ = 'VPlayer shim'
 
 # 常见短名
 cookies_jar = CookieJar

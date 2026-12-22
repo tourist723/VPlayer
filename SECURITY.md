@@ -6,9 +6,9 @@
 
 | 数据 | 位置 | 说明 |
 | --- | --- | --- |
-| 源文件（`.py` / `.json`） | `文件 App → Scripting → VideoHub-Demo → sources` | 使用者自己导入；含站点地址与源自己的凭据（如有） |
+| 源文件（`.py` / `.json`） | `文件 App → Scripting → VPlayer → sources` | 使用者自己导入；含站点地址与源自己的凭据（如有） |
 | 源库条目、续播、源标记 | Scripting 的 `Storage` | 键名：`sources` / `resume` / `http` / `sourceCaps` / `pinnedSrc` 等 |
-| 运行日志 | 内存 + `Documents/VideoHub-Demo/logs` | 只写本机，不上传 |
+| 运行日志 | 内存 + `Documents/VPlayer/logs` | 只写本机，不上传 |
 | 手机号 / 账号 | 不采集 | 本项目没有账号体系，也没有统计上报 |
 
 没有远端接口、没有埋点、没有崩溃上报。唯一的网络请求来自使用者导入的源本身；

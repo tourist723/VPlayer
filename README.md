@@ -1,6 +1,6 @@
 # VPlayer
 
-**1.0.4** · 在 iPhone / iPad 的 [Scripting](https://scripting.fun) 里运行一个影视源播放应用：导入 `.py` / `.json` 源，
+**1.0.5** · 在 iPhone / iPad 的 [Scripting](https://scripting.fun) 里运行一个影视源播放应用：导入 `.py` / `.json` 源，
 浏览、搜索、选集、原生播放，全程不需要电脑和服务器。
 
 - 运行环境：iOS + Scripting（嵌入式 Python 3）
@@ -64,8 +64,8 @@
 ### 手动安装
 
 1. 把 `index.tsx`、`script.json` 及同目录的 `.ts` / `.py` / `shims/` / `sources/` 一起放进 Scripting 的脚本目录
-   （或直接装发布包 `VideoHub-Demo-1.0.3.zip`）。
-2. 点脚本图标运行。首次启动会把内置示例源写进 `文件 App → Scripting → VideoHub-Demo → sources`。
+   （或直接装发布包 `VPlayer-1.0.5.zip`）。
+2. 点脚本图标运行。首次启动会把内置示例源写进 `文件 App → Scripting → VPlayer → sources`。
 3. 要接自己的源：源库点「导入源」展开抽屉，选导入源文件或导入链接（链接填好后点「确认」）。导入的源只在你手机上，不进仓库，也不会因为覆盖安装丢失。
 
 ## 使用说明
@@ -96,6 +96,7 @@ iOS 上代理只有 TUN 模式：开启后全部流量在系统层被接管分�
 | `keepalive.ts` | 后台保活决策纯层（音频保活 / 小窗保活 / 关闭） |
 | `keepalive_asset.ts` | 小窗保活循环视频（base64 内嵌，首次启用时落盘） |
 | `extract.ts` | 源站链接提取纯层（从源正文解析源站域名） |
+| `migrate.ts` | 旧名迁移决策纯层（旧数据目录并入 `Documents/VPlayer`、Storage 键更名的搬移计划） |
 | `runtime.py` | 源加载与协议调度，识别 `.py` / `.json` / `website_v2`，含诊断日志 |
 | `vhsession.py` | 同进程内按 mtime 复用源实例，保住 cookie / token / 缓存 |
 | `v2_source.py` | `website_v2` 声明式规则引擎（CSS + XPath） |
@@ -124,6 +125,7 @@ node  tests/check_keepalive.mjs
 node  tests/check_extract.mjs
 node  tests/check_cmsrun.mjs
 node  tests/check_share.mjs
+node  tests/check_migrate.mjs
 
 python tools/scan_privacy.py    # 发布前体检，必须 0 命中
 ```
@@ -131,14 +133,15 @@ python tools/scan_privacy.py    # 发布前体检，必须 0 命中
 ## 隐私与数据
 
 - 仓库里没有真实站点源、站点域名、分流清单，也没有个人路径、账号或凭据。
-- 运行时数据只在本机：源文件在 `文件 App → Scripting → VideoHub-Demo → sources`，源库条目 / 续播 / 源标记
+- 运行时数据只在本机：源文件在 `文件 App → Scripting → VPlayer → sources`，源库条目 / 续播 / 源标记
   在 Scripting 的 Storage。
   源正文只存本地存档目录，不往 Storage 里备份副本；旧版本遗留的备份键会在启动时清理。
-  直播频道表在 `Documents/VideoHub-Demo/livetv/`，同样不进 iCloud。
-- 覆盖安装脚本不会删掉 `Documents/VideoHub-Demo`，源文件还在；导入的源的权威副本只存这一处，
+  直播频道表在 `Documents/VPlayer/livetv/`，同样不进 iCloud。
+- 覆盖安装脚本不会删掉 `Documents/VPlayer`，源文件还在；导入的源的权威副本只存这一处，
   不往脚本容器（iCloud 项下）拷副本。Python 读的是临时目录里的运行副本
   （本机沙盒、不进 iCloud，系统回收后自动从存档重新同步）。旧版本留在脚本容器里的
   导入源会在启动时迁入存档并删掉。
+- 旧版本的数据目录会在首次启动时自动迁入 `Documents/VPlayer`（只补缺、不覆盖，失败保留重试），源库与配置不丢。
 - 没有远端接口、没有埋点、没有崩溃上报。卸载脚本 + 删掉该目录，数据即清空。
 
 ## 免责声明

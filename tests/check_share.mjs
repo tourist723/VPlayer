@@ -71,6 +71,15 @@ check('分享以清单为准：目录多孤儿文件不打包',()=>{
  must(!fb.fromIndex&&fb.entries.length===3,'清单读不到应回退目录扫描 3 个，实际 '+fb.entries.length)
 })
 
+check('分享标记统一 vplayerShare，旧标记 videohubShare 仍可导入',()=>{
+ const bundle=buildShareBundle([{name:'示例脚本',ext:'py',body:'class Spider:\n    pass\n'}],'2026-01-01')
+ must(bundle.vplayerShare===1&&!('videohubShare' in bundle),'导出标记应为 vplayerShare')
+ const legacy={videohubShare:1,sources:[],files:[{name:'旧分享源',ext:'py',body:'class Spider:\n    pass\n'}]}
+ must(isShareBundle(legacy),'旧标记分享包应仍被识别')
+ const entries=shareBundleEntries(legacy)
+ must(entries&&entries.length===1&&entries[0].ext==='py','旧标记分享包条目还原失败')
+})
+
 let failed=0
 for(const [name,ok,err] of checks){if(ok)console.log(`PASS ${name}`);else{failed++;console.log(`FAIL ${name}  -> ${err}`)}}
 console.log(`\n${checks.length-failed}/${checks.length} 通过`)

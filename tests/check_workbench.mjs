@@ -137,7 +137,7 @@ check('内置示例源：离线、无真实站点', () => {
 })
 
 check('版本与文档口径一致', () => {
-  must(/const VER='1\.0\.4'/.test(index), 'VER 不是 1.0.4')
+  must(/const VER='1\.0\.5'/.test(index), 'VER 不是 1.0.5')
   must(/const BETA=false/.test(index), 'BETA 没关掉（界面会显示「测试版」）')
   must(scriptJson.version === VER_OF_INDEX, 'script.json 版本与 index.tsx 不一致')
   must(scriptJson.description === '在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源', 'script.json 描述没跟上本版')
@@ -145,14 +145,15 @@ check('版本与文档口径一致', () => {
   must(!readme.includes('测试版'), 'README 还挂着「测试版」字样')
   must(changelog.includes('## 1.0.0 — 2026-12-13'), 'CHANGELOG 缺少 1.0.0')
   must(changelog.includes('## 1.0.3'), 'CHANGELOG 缺少 1.0.3')
+  must(changelog.includes('## 1.0.5 — 2026-12-22'), 'CHANGELOG 缺少 1.0.5 条目')
 })
 
 check('公开仓库：不含别家项目、免责声明齐备', () => {
   must(!/hmtomato|wanyuan/.test(readme + notice), 'README/NOTICE 仍在提及其它项目')
-  must(!/github\.com\/(?!tourist723\/VideoHub-Demo)[A-Za-z0-9._-]+\/VideoHub/.test(readme + notice), 'README/NOTICE 仍在链接别家仓库')
+  must(readme.includes('tourist723/VPlayer') && !/tourist723\/VideoHub/.test(readme + notice), 'README/NOTICE 仓库链接没跟上 VPlayer')
   must(readme.includes('DISCLAIMER.md'), 'README 没有指向免责声明')
   must(disclaimer.includes('不提供') && disclaimer.includes('MIT'), '免责声明缺少「不提供内容」与许可口径')
-  must(licenseText.includes('VideoHub-Demo contributors'), 'LICENSE 版权行没跟上仓库名')
+  must(licenseText.includes('VPlayer contributors'), 'LICENSE 版权行没跟上仓库名')
   must(notice.includes('不包含第三方开源项目的源代码'), 'NOTICE 没有写明代码来源')
 })
 
@@ -237,34 +238,50 @@ check('截断订阅抢救解析', () => {
   must(/best_partial/.test(runtime), '抓取重试没有保留读到最多的一份部分内容')
 })
 
-check('名称统一 VideoHub-Demo：旧目录只许出现在迁移代码里', () => {
+check('名称统一 VPlayer：旧名只许出现在迁移代码与 CHANGELOG 历史条目里', () => {
   const stripMig = (t) => t.replace(/\/\/ MIGRATION-OLD-PATH-BEGIN[\s\S]*?\/\/ MIGRATION-OLD-PATH-END/, '')
-  const docs = [readme, read('SECURITY.md'), changelog, demoSrc]
-  const code = stripMig(index) + bridge + runtime
-  must(!/Documents\/VideoHub(?!-Demo)/.test(code + docs.join('')), '仍有旧路径 Documents/VideoHub（迁移代码除外）')
-  must(!/'VideoHub'/.test(code), "仍有旧目录名 'VideoHub' 字面量（迁移代码除外）")
-  must(!/→ VideoHub →/.test(code + docs.join('')), '界面/文档路径指路仍是旧目录名')
+  const migrate = read('migrate.ts')
+  const share = read('share.ts')
+  // 文档口径：README/SECURITY/示例源/免责/贡献指南/LICENSE 不许再有旧名；
+  // CHANGELOG 的旧版本条目与 1.0.5 迁移说明是历史记录，豁免。
+  const docs = [readme, read('SECURITY.md'), demoSrc, disclaimer, read('CONTRIBUTING.md'), licenseText]
+  must(!/videohub/i.test(docs.join('')), '文档仍有旧名 VideoHub/videohub（CHANGELOG 历史条目除外）')
+  // 源码口径：迁移执行块与 migrate.ts 是旧目录名字面量的合法落点，
+  // share.ts 只许保留旧分享标记 videohubShare 一处导入兼容。
+  const code = stripMig(index) + bridge + runtime + share.replace(/videohubShare/g, '')
+  must(!/videohub/i.test(code), '源码仍有旧名 VideoHub/videohub（迁移代码与旧分享标记兼容除外）')
+  must(!/'vh[A-Z]/.test(stripMig(index) + bridge), 'Storage 键仍有 vh* 前缀（应统一 vp*，迁移对照表在 migrate.ts）')
   must(index.includes('navigationTitle="VPlayer"'), '首页 navigationTitle 不是 VPlayer')
-  must(!/navigationTitle="VideoHub"/.test(index), 'navigationTitle 仍是旧名')
-  must(index.includes('migrateLegacyAppDir') && index.includes('vhDirMigrated'), '缺少旧目录启动迁移或完成标记')
+  must(index.includes("'VPlayer','sources'") && index.includes("'VPlayer','logs'") &&
+       index.includes("'VPlayerRun'"), '数据目录/日志目录/运行目录没有统一到 VPlayer')
+  must(index.includes('vplayer-sources.json') && index.includes('vplayer-source-links.txt'),
+       '分享文件名没有统一到 vplayer-*')
+  must(share.includes('vplayerShare') && share.includes('videohubShare'),
+       '分享标记应导出 vplayerShare 且导入兼容旧标记 videohubShare')
+  must(bridge.includes("'VPlayer','net_policy.json'"), 'bridge policyPath 不是新目录')
+  // 自动迁移接线：双旧目录、纯层计划、新标记、键名迁移、启动顺序。
+  must(index.includes('migrateLegacyAppDir') && index.includes('vpDirMigrated') &&
+       index.includes('vpDirMigrating'), '缺少旧目录启动迁移或新完成标记')
+  must(migrate.includes("'VideoHub-Demo', 'VideoHub'"), 'migrate.ts 旧目录清单应为双旧目录（由新到旧）')
+  must(index.includes('planDirMigration(oldScan.files,newScan.files)'), '迁移没有走 migrate.ts 纯层计划')
+  must(index.includes('planStorageKeyMigration(LEGACY_STORAGE_KEYS'), 'Storage 键启动迁移没有接线')
+  must(!migrate.includes("'vhDirMigrated', 'vpDirMigrated'"), '旧目录标记进了通用键表（会挡住本次迁移）')
   const migAt = index.indexOf('await migrateLegacyAppDir()')
   const bootAt = index.indexOf('await bootLog()')
   must(migAt > 0 && bootAt > migAt, '迁移没有在读日志/初始化源目录之前执行')
-  must(bridge.includes("'VideoHub-Demo','net_policy.json'"), 'bridge policyPath 不是新目录')
-  // 迁移未完不能把还在旧目录的源当缺失剔除/覆盖清单/按空指纹合并同名源；
-  // 新目录只有日志等空壳时不能挡住迁移（否则源库被永久留在旧目录）。
+  // 迁移未完不能把还在旧目录的源当缺失剔除/覆盖清单/按空指纹合并同名源。
   must(index.includes('dirMigrationIncomplete?[]:await findMissing(users)'), '迁移未完仍在做源文件缺失剔除')
   must(index.includes('if(!dirMigrationIncomplete)await writeIndex()'), '迁移未完仍在覆盖 _index.json')
   must(index.includes('dupGroups.length&&!dirMigrationIncomplete'), '迁移未完仍在按空指纹合并同名源')
-  must(index.includes("listNames(Path.join(newRoot,'sources'))"), '新目录在用判定没有只看 sources 里的源文件')
 })
+
 
 check('直播 Tab 在源库后设置前：入口、分组/搜索/收藏/多线路与落点铁律', () => {
   const libAt=index.indexOf('<Tab title="源库"'), liveAt=index.indexOf('<Tab title="直播"'), setAt=index.indexOf('<Tab title="设置"')
   must(libAt>0 && liveAt>libAt && setAt>liveAt, '直播 Tab 位置不对（应在源库后、设置前）')
   must(index.includes('livePlaying?null:<Section title={\'直播源（\''), '直播播放时仍显示直播源模块')
   must(index.includes("from './live'"), '没有接入直播解析层 live.ts')
-  must(index.includes("'VideoHub-Demo','livetv'"), '直播频道表没有落在 App 根目录 VideoHub-Demo/livetv')
+  must(index.includes("'VPlayer','livetv'"), '直播频道表没有落在 App 根目录 VPlayer/livetv')
   must(index.includes('isICloudPath(dir)'), '直播落盘没有 iCloud 拦截')
   must(index.includes('搜索频道') && index.includes('收藏'), '直播缺频道搜索或收藏')
   must(index.includes('playLive') && index.includes('直播线路预检失败'), '直播播放或多线路预检缺失')
@@ -274,7 +291,7 @@ check('直播 Tab 在源库后设置前：入口、分组/搜索/收藏/多线�
   must(index.includes('手动切换线路：') && index.includes('切换线路续播：'), '手动切换线路没有续播当前集')
   must(!index.includes('VideoPlaybackPlayer') && !index.includes('advPlayer'), '高级播放器已下架，不应残留')
   must(index.includes('markPlay(s.file,true)'), '系统播放器起播成功没有记播放成功标记（源标记会只降不升）')
-  must(index.includes('vhBkRejectedAt') && index.includes('shouldTouchBk') && !index.includes('keeperDenied=true'), '后台保活被拒状态没有持久化/释放仍无条件碰 BackgroundKeeper（会反复弹升级提示）')
+  must(index.includes('vpBkRejectedAt') && index.includes('shouldTouchBk') && !index.includes('keeperDenied=true'), '后台保活被拒状态没有持久化/释放仍无条件碰 BackgroundKeeper（会反复弹升级提示）')
   must(index.includes('simultaneousGesture={homeSwipe}') && index.includes("HOME_TABS=['home','category','result','follow','history']"), '首页五段左右滑屏切换缺失')
   must(index.includes('const LIB_PAGE=50') && index.includes('const LIVE_PAGE=50'), '全部源/全部频道没有每页 50 条翻页')
   must(!index.includes('LIB_MAX') && !index.includes('LIVE_MAX'), '旧的一次最多列 N 条截断还在')

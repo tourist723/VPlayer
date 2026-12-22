@@ -1,5 +1,6 @@
 // 源库分享包：把全部源打成一份 JSON 文件分享，对方用本脚本导入文件（或该文件的直链）即可还原。
-// 格式：{videohubShare:1, sources:[CMS 条目], files:[{name,ext,body}]}
+// 格式：{vplayerShare:1, sources:[CMS 条目], files:[{name,ext,body}]}
+// 导入兼容旧标记 videohubShare（1.0.4 及以前导出的分享包仍可导入）。
 // sources 与现有订阅导入同构（expandCmsSources 能展开）；files 保存 py/js/v2 规则正文原样。
 // 同名判定与导入合并同口径（dedupe.ts 的 normName）：去副本后缀/扩展名/空白、小写。
 // 分享包里同名多份时导入端只会留一份（后到的覆盖先到的），打包时先合并，
@@ -72,12 +73,12 @@ export function buildShareBundle(items, exportedAt) {
     if (k && lastAt.get(k) !== i) { merged++; return }
     if (e.kind === 'cms') sources.push(e.value); else files.push(e.value)
   })
-  return { videohubShare: 1, exportedAt: exportedAt || '', count: sources.length + files.length, merged, sources, files }
+  return { vplayerShare: 1, exportedAt: exportedAt || '', count: sources.length + files.length, merged, sources, files }
 }
 
 export function isShareBundle(parsed) {
   return !!(parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
-    Number(parsed.videohubShare) >= 1 && (Array.isArray(parsed.sources) || Array.isArray(parsed.files)))
+    (Number(parsed.vplayerShare) >= 1 || Number(parsed.videohubShare) >= 1) && (Array.isArray(parsed.sources) || Array.isArray(parsed.files)))
 }
 
 // 分享包 → 待写入条目 [{name,body,ext}]；CMS 条目保持 {sources:[条目]} 单源形态，

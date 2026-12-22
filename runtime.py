@@ -179,7 +179,7 @@ def load_direct(path,extend):
     return spider,False
 
 # 允许加载源的目录白名单。默认只有项目 sources/；前端会把「持久源目录」
-# （App 级 Documents/VideoHub-Demo/sources）通过 payload.allowDirs 传进来 ——
+# （App 级 Documents/VPlayer/sources）通过 payload.allowDirs 传进来 ——
 # 覆盖安装后源文件搬家了，但这里若不认新目录，就会把所有源都拒掉，
 # 用户看到的是「源库显示上百个源，一搜全部失败」。
 _EXTRA_SRC_ROOTS=[]
@@ -339,7 +339,7 @@ def _live_path(name):
     """把前端给的名字收敛成落盘路径。
 
     认两种形态：
-    - 绝对路径（前端指定，落在 Documents/VideoHub-Demo/live 这类容器外目录）：
+    - 绝对路径（前端指定，落在 Documents/VPlayer/live 这类容器外目录）：
       basename 必须形如 `.vh_live_<安全字符>.jsonl`，免得被随手写成任意文件；
     - 短名（历史用法，落在 runtime.py 所在目录）：只为兼容旧前端保留，
       前端不再这么用 —— 往脚本容器里新建文件会触发宿主的目录监听。

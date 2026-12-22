@@ -40,7 +40,7 @@ function httpCfg():{ua:string,referer:string,proxyUrl:string,proxyMode:string,pr
  let policyPath=''
  try{
   const docs=String((FileManager as any).documentsDirectory??'')
-  if(docs)policyPath=Path.join(docs,'VideoHub-Demo','net_policy.json')
+  if(docs)policyPath=Path.join(docs,'VPlayer','net_policy.json')
  }catch(e){}
  return {ua:c.ua??'',referer:c.referer??'',proxyUrl:c.proxyUrl??'',proxyMode:c.proxyMode??'auto',proxyPerSource:c.proxyPerSource??{},policyPath}
 }
@@ -288,7 +288,7 @@ async function runViaShell(payload:string,budgetSec:number,nonce:string):Promise
  let command='python "'+script+'"'
  if(fm&&typeof fm.writeAsString==='function'){
   // 请求文件也别写进脚本容器（iCloud 项下）：写在存档目录的上一级
-  // （App 根目录 Documents/VideoHub-Demo），避免往 iCloud 里 churn 临时文件。
+  // （App 根目录 Documents/VPlayer），避免往 iCloud 里 churn 临时文件。
   const reqDir=SRC_ROOT?SRC_ROOT.replace(/\/[^/]+$/,''):Script.directory
   reqFile=Path.join(reqDir,'.vh_req_'+nonce+'.json')
   try{await fm.writeAsString(reqFile,payload);command='python "'+script+'" --req="'+reqFile+'"'}
