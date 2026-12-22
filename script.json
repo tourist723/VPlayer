@@ -5,5 +5,13 @@
   "color": "#EF5038",
   "version": "1.0.3",
   "runInApp": true,
-  "description": "在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源"
+  "description": "在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源",
+  "localizedDescriptions": {
+    "zh": "在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源",
+    "en": "A video-source playback workbench for Scripting on iPhone / iPad: import sources, search, pick episodes, native playback and live TV. Contains no video content and no real site sources."
+  },
+  "author": {
+    "name": "tourist723",
+    "github": "tourist723"
+  }
 }

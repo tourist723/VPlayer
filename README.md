@@ -49,6 +49,10 @@
 
 ## 安装
 
+[一键导入到 Scripting](https://scripting.fun/import_scripts?urls=%5B%22https%3A%2F%2Fgithub.com%2Ftourist723%2FVideoHub-Demo%22%5D)
+
+点上面的链接可直接导入到 Scripting；本仓库已按 Scripting 官方发布规范打 `scripting-script` topic，会被官方发现索引自动收录（第三方条目）。
+
 ### 远程脚本（推荐，自动更新）
 
 1. iPhone 安装 [Scripting](https://scripting.fun)。
