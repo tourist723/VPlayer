@@ -6,96 +6,1226 @@
 // 分享包里同名多份时导入端只会留一份（后到的覆盖先到的），打包时先合并，
 // 计数才与源库显示、对方导入结果一致，不再出现「库里与分享计数不一致」。
 function shareNormName(raw) {
-  let s = String(raw == null ? '' : raw).trim()
-  s = s.replace(/\s*[（(]\s*\d+\s*[)）]\s*$/, '')
-  s = s.replace(/\s*副本\s*$/, '')
-  s = s.replace(/\.(json|py|js|txt|list|m3u)$/i, '')
-  s = s.replace(/\s+/g, '')
-  return s.toLowerCase()
+let s = String(raw == null ? '' : raw).trim()
+s = s.replace(/\s*[（(]\s*\d+\s*[)）]\s*$/, '')
+s = s.replace(/\s*副本\s*$/, '')
+s = s.replace(/\.(json|py|js|txt|list|m3u)$/i, '')
+s = s.replace(/\s+/g, '')
+return s.toLowerCase()
 }
-
 // 分享打包以源库清单（_index.json 登记的文件）为准，不扫目录凑数：
 // 同名源重新导入时旧文件会留作孤儿在存档目录里，扫目录会把孤儿也打包，
 // 分享数就比源库显示多（库里与分享计数不一致）。目录里未登记的文件不打包，
 // 单独报孤儿数。清单读不到（null）才回退目录扫描，调用方须明说。
 // indexEntries: [{file,name}] | null；dirFiles: 目录实际源文件名；builtInFile: 内置源文件名。
 export function planShareFiles(indexEntries, dirFiles, builtInFile) {
-  const isSrc = n => /\.(py|js|json)$/i.test(n) && n !== '_index.json' && n !== builtInFile
-  const dir = (dirFiles || []).map(n => String(n || '')).filter(isSrc)
-  if (!Array.isArray(indexEntries)) {
-    return { fromIndex: false, entries: dir.map(file => ({ file, name: '' })), orphans: [] }
-  }
-  const seen = new Set()
-  const entries = []
-  for (const e of indexEntries) {
-    const file = String((e && e.file) || '')
-    if (!isSrc(file) || seen.has(file)) continue
-    seen.add(file)
-    entries.push({ file, name: String((e && e.name) || '') })
-  }
-  const orphans = dir.filter(n => !seen.has(n))
-  return { fromIndex: true, entries, orphans }
+const isSrc = n => /\.(py|js|json)$/i.test(n) && n !== '_index.json' && n !== builtInFile
+const dir = (dirFiles || []).map(n => String(n || '')).filter(isSrc)
+if (!Array.isArray(indexEntries)) {
+return { fromIndex: false, entries: dir.map(file => ({ file, name: '' })), orphans: [] }
 }
-
+const seen = new Set()
+const entries = []
+for (const e of indexEntries) {
+const file = String((e && e.file) || '')
+if (!isSrc(file) || seen.has(file)) continue
+seen.add(file)
+entries.push({ file, name: String((e && e.name) || '') })
+}
+const orphans = dir.filter(n => !seen.has(n))
+return { fromIndex: true, entries, orphans }
+}
 export function buildShareBundle(items, exportedAt) {
-  const rawSources = []
-  const rawFiles = []
-  for (const it of items || []) {
-    if (!it || typeof it !== 'object') continue
-    const name = String(it.name == null ? '' : it.name).trim()
-    const body = typeof it.body === 'string' ? it.body : ''
-    if (!name || !body.trim()) continue
-    const ext = String(it.ext || (name.match(/\.(py|js|json)$/i) || [])[1] || 'json').toLowerCase()
-    if (ext === 'json') {
-      try {
-        const parsed = JSON.parse(body)
-        if (parsed && Array.isArray(parsed.sources) && parsed.sources.length &&
-            parsed.sources.every(s => s && String(s.type || '') === 'cms' && s.url)) {
-          for (const s of parsed.sources) rawSources.push(s)
-          continue
-        }
-      } catch (e) {}
-    }
-    rawFiles.push({ name, ext, body })
-  }
+const rawSources = []
+const rawFiles = []
+for (const it of items || []) {
+if (!it || typeof it !== 'object') continue
+const name = String(it.name == null ? '' : it.name).trim()
+const body = typeof it.body === 'string' ? it.body : ''
+if (!name || !body.trim()) continue
+const ext = String(it.ext || (name.match(/\.(py|js|json)$/i) || [])[1] || 'json').toLowerCase()
+if (ext === 'json') {
+try {
+const parsed = JSON.parse(body)
+if (parsed && Array.isArray(parsed.sources) && parsed.sources.length &&
+parsed.sources.every(s => s && String(s.type || '') === 'cms' && s.url)) {
+for (const s of parsed.sources) rawSources.push(s)
+continue
+}
+} catch (e) {}
+}
+rawFiles.push({ name, ext, body })
+}
   // 按源名去重、保留最后一份（与导入合并后留下的那份一致），顺序按保留份的位置。
-  const entries = [
-    ...rawSources.map(s => ({ kind: 'cms', name: String(s.name || ''), value: s })),
-    ...rawFiles.map(f => ({ kind: 'file', name: f.name, value: f })),
-  ]
-  const lastAt = new Map()
-  entries.forEach((e, i) => { const k = shareNormName(e.name); if (k) lastAt.set(k, i) })
-  const sources = []
-  const files = []
-  let merged = 0
-  entries.forEach((e, i) => {
-    const k = shareNormName(e.name)
-    if (k && lastAt.get(k) !== i) { merged++; return }
-    if (e.kind === 'cms') sources.push(e.value); else files.push(e.value)
-  })
-  return { vplayerShare: 1, exportedAt: exportedAt || '', count: sources.length + files.length, merged, sources, files }
+const entries = [
+...rawSources.map(s => ({ kind: 'cms', name: String(s.name || ''), value: s })),
+...rawFiles.map(f => ({ kind: 'file', name: f.name, value: f })),
+]
+const lastAt = new Map()
+entries.forEach((e, i) => { const k = shareNormName(e.name); if (k) lastAt.set(k, i) })
+const sources = []
+const files = []
+let merged = 0
+entries.forEach((e, i) => {
+const k = shareNormName(e.name)
+if (k && lastAt.get(k) !== i) { merged++; return }
+if (e.kind === 'cms') sources.push(e.value); else files.push(e.value)
+})
+return { vplayerShare: 1, exportedAt: exportedAt || '', count: sources.length + files.length, merged, sources, files }
 }
-
 export function isShareBundle(parsed) {
-  return !!(parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
-    (Number(parsed.vplayerShare) >= 1 || Number(parsed.videohubShare) >= 1) && (Array.isArray(parsed.sources) || Array.isArray(parsed.files)))
+return !!(parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+(Number(parsed.vplayerShare) >= 1 || Number(parsed.videohubShare) >= 1) && (Array.isArray(parsed.sources) || Array.isArray(parsed.files)))
 }
-
 // 分享包 → 待写入条目 [{name,body,ext}]；CMS 条目保持 {sources:[条目]} 单源形态，
 // 与订阅展开落盘一致；files 原样。认不出返回 null。
 export function shareBundleEntries(parsed) {
-  if (!isShareBundle(parsed)) return null
-  const out = []
-  for (const s of parsed.sources || []) {
-    if (!s || typeof s !== 'object' || !s.url) continue
-    out.push({ name: String(s.name || '分享源'), body: JSON.stringify({ sources: [s] }, null, 2), ext: 'json' })
-  }
-  for (const f of parsed.files || []) {
-    if (!f || typeof f.body !== 'string' || !f.body.trim()) continue
-    const ext = ['py', 'js', 'json'].includes(String(f.ext || '').toLowerCase())
-      ? String(f.ext).toLowerCase() : 'json'
-    out.push({ name: String(f.name || '分享源'), body: f.body, ext })
-  }
-  return out
+if (!isShareBundle(parsed)) return null
+const out = []
+for (const s of parsed.sources || []) {
+if (!s || typeof s !== 'object' || !s.url) continue
+out.push({ name: String(s.name || '分享源'), body: JSON.stringify({ sources: [s] }, null, 2), ext: 'json' })
+}
+for (const f of parsed.files || []) {
+if (!f || typeof f.body !== 'string' || !f.body.trim()) continue
+const ext = ['py', 'js', 'json'].includes(String(f.ext || '').toLowerCase())
+? String(f.ext).toLowerCase() : 'json'
+out.push({ name: String(f.name || '分享源'), body: f.body, ext })
+}
+return out
+}
+const bkStr=(v,m)=>String(v==null?'':v).slice(0,m||500)
+const bkSiteList=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){const site=bkStr(f&&f.site,500).trim();if(!/^https?:\/\//i.test(site)||seen.has(site))continue;seen.add(site);out.push({site,name:bkStr(f.name,200)||site.replace(/^https?:\/\//,'')})}return out}
+const bkLive=list=>{const out=[];for(const p of Array.isArray(list)?list:[]){if(!p||!Array.isArray(p.channels))continue;const channels=[];for(const ch of p.channels){if(!ch||!Array.isArray(ch.lines))continue;const lines=ch.lines.filter(l=>l&&/^https?:\/\//i.test(String(l.url||''))).map(l=>({url:bkStr(l.url,2000)}));if(lines.length)channels.push({name:bkStr(ch.name,200),group:bkStr(ch.group,100),logo:bkStr(ch.logo,1000),lines})}if(channels.length)out.push({name:bkStr(p.name,200)||'直播源',source:bkStr(p.source,2000),channels})}return out}
+// 音乐源备份：导入音源的地址 + 脚本正文（粘贴导入的只有正文），还原时逐个重导入验证。
+const bkMusicSources=list=>{const seen=new Set(),out=[];for(const m of Array.isArray(list)?list:[]){if(!m)continue;const url=bkStr(m.url,2000).trim();const code=typeof m.code==='string'?m.code:'';if(!url&&!code.trim())continue;const key=url||('code:'+bkStr(m.name,200));if(seen.has(key))continue;seen.add(key);out.push({name:bkStr(m.name,200),version:bkStr(m.version,50),author:bkStr(m.author,200),url,enabled:m.enabled!==false,code})}return out}
+const bkPikFavs=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||(f.type!=='share'&&f.type!=='video')||!f.shareId)continue;const key=f.type+':'+f.shareId+'/'+(f.type==='video'?String(f.fileId||''):String(f.parentId||''));if(seen.has(key))continue;seen.add(key);out.push({key,type:f.type,title:bkStr(f.title||f.name,300),addedAt:Number(f.addedAt)||0,shareId:bkStr(f.shareId,128),parentId:bkStr(f.parentId,128),passCode:bkStr(f.passCode,32),url:bkStr(f.url,500),fileId:bkStr(f.fileId,128),name:bkStr(f.name,300),size:Number(f.size)||0,thumb:bkStr(f.thumb,2000),duration:Number(f.duration)||0,mime:bkStr(f.mime,128)})}return out}
+export function buildBackup(data,exportedAt,appVersion){
+const d=data||{}
+const files=(Array.isArray(d.sources)?d.sources:[]).filter(f=>f&&f.name&&typeof f.body==='string'&&f.body.trim()).map(f=>({name:bkStr(f.name,300),ext:['py','js','json'].includes(String(f.ext||'').toLowerCase())?String(f.ext).toLowerCase():'json',body:f.body}))
+return {vplayerBackup:1,exportedAt:exportedAt||'',appVersion:appVersion||'',sources:files,siteFavs:bkSiteList(d.siteFavs),siteImported:bkSiteList(d.siteImported),livePlaylists:bkLive(d.livePlaylists),liveFavs:[...new Set((Array.isArray(d.liveFavs)?d.liveFavs:[]).map(x=>bkStr(x,300)).filter(Boolean))],pikpakFavs:bkPikFavs(d.pikpakFavs),musicSources:bkMusicSources(d.musicSources)}
+}
+export function parseBackup(parsed){
+if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!(Number(parsed.vplayerBackup)>=1))return null
+return buildBackup(parsed,bkStr(parsed.exportedAt,50),bkStr(parsed.appVersion,20))
+}
+export function backupCounts(b){return b?{sources:b.sources.length,siteFavs:b.siteFavs.length,siteImported:b.siteImported.length,live:b.livePlaylists.length,liveChannels:b.livePlaylists.reduce((n,p)=>n+p.channels.length,0),pikpakFavs:b.pikpakFavs.length,musicSources:(b.musicSources||[]).length}:{sources:0,siteFavs:0,siteImported:0,live:0,liveChannels:0,pikpakFavs:0,musicSources:0}}
+export function mergeSiteList(cur,inc){const seen=new Set((cur||[]).map(f=>f.site));const fresh=(inc||[]).filter(f=>!seen.has(f.site));return {list:[...(cur||[]),...fresh],added:fresh.length}}
+export function mergeLivePlaylists(cur,inc,now){const out=[...(cur||[])];let added=0,updated=0;for(const p of inc||[]){const at=out.findIndex(x=>(p.source&&x.source===p.source)||x.name===p.name);const entry={id:at>=0?out[at].id:'live'+String(now||Date.now())+String(out.length),name:p.name,source:p.source,updatedAt:Number(now)||Date.now(),channels:p.channels};if(at>=0){out[at]=entry;updated++}else{out.push(entry);added++}}return {list:out,added,updated}}
+export function mergePikpakFavs(cur,inc){const seen=new Set((cur||[]).map(f=>f.key));const fresh=(inc||[]).filter(f=>!seen.has(f.key));return {list:[...fresh,...(cur||[])],added:fresh.length}}
+
+// ===== 合并自 labels.ts（减少根目录文件数，编译二分）=====
+// 选集区标签规范化（纯函数，供 index.tsx 使用，tests/check_labels.mjs 直接跑）。
+// 源返回的剧集名五花八门：第12集 / 12 / EP12 / 第12话 / 更新至12集 / HD中文字 /
+// 甚至整条站名（有的站把每集都叫成站名）。原始文本直接当
+// Button 标题会把按钮撑成竖排多行，一行里高度各不相同（真机截图即如此）。
+// 这里统一压成「短、单行、可辨识」的标签；完整原名仍保留在 episodes 里，
+// 播放提示与观看历史用的都是原名，不受显示影响。
+// 手机：4 列 × 78pt = 312 + 3×8 间距 = 336，iPhone 上 List 内容区约 353，留余量；48 集/页。
+// iPad 宽屏（场景宽 ≥700）：8 列、96 集/页，按钮宽按可用宽均分。
+export const EP_COLS=4
+export const EP_W=78
+export const EP_PAGE=48
+export const EP_COLS_WIDE=8
+export const EP_PAGE_WIDE=96
+export function epGrid(width:number):{cols:number,w:number,page:number}{
+if(!(width>=700))return {cols:EP_COLS,w:EP_W,page:EP_PAGE}
+const w=Math.max(EP_W,Math.floor((width-32-(EP_COLS_WIDE-1)*8)/EP_COLS_WIDE))
+return {cols:EP_COLS_WIDE,w,page:EP_PAGE_WIDE}
+}
+function epNum(text:string):number{
+ // 纯集号：第12集 / 12集 / 12 / EP12 / 第12话 / 更新至12集
+const m=text.match(/^第?(\d{1,4})\s*[集话期回]?$/)
+||text.match(/^(?:EP|E)(\d{1,4})$/i)
+||(/[集话期]/.test(text)?text.match(/(\d{1,4})/):null)
+if(!m)return -1
+const n=Number(m[1])
+return n>0?n:-1
+}
+// 按显示宽度截断（中文/全角计 1，ASCII 计 0.55）：78pt 的按钮里 caption 字号
+// 大约能放 4.2 个全角宽，半角字符不白占一个中文字的位置（"HD中文字" 能完整显示）。
+function charWidth(ch:string):number{
+return /[\u0000-\u00ff]/.test(ch)?0.55:1
+}
+function clipLabel(text:string,max:number):string{
+let out=''
+let w=0
+for(const ch of text){
+const cw=charWidth(ch)
+if(w+cw>max)return out+'…'
+out+=ch
+w+=cw
+}
+return out
+}
+export function epLabel(raw:string,index:number):string{
+const t=String(raw??'').replace(/\s+/g,'')
+if(!t)return '第'+String(index+1)+'集'
+const n=epNum(t)
+ // 「第N集」最多 4 个全角宽度：N<100 用「第N集」，三位数用「N集」。
+if(n>0)return n<100?'第'+String(n)+'集':String(n)+'集'
+ // 非集号（清晰度/语言/花絮…）：按显示宽度截断，保证单行不折行。
+return clipLabel(t,4.2)
+}
+// 线路名常是完整 URL（有的站 flag 就是 https://…/search?wd=）或一长串站名，
+// 当按钮标题会竖排两三行把整行顶高。压成「线路N」，原始值由调用方另行回显。
+export function lineLabel(raw:string,index:number):string{
+const t=String(raw??'').trim()
+if(!t)return '线路'+String(index+1)
+if(/^https?:\/\//i.test(t))return '线路'+String(index+1)
+if(t.length>8||/[\/?#&=]/.test(t))return '线路'+String(index+1)
+return t
+}
+// 整条线路的显示标签（全量，按线路顺序，序号即第几集）。
+// 有的源把每一集 name 都填成同一个站名，截断后全是同一串，用户分不清要点哪一集
+// —— 重复率过高时整条线路退回「第N集」序号。短剧（≤8 集）不做这个判断，
+// 避免把「HD中文字/HD国语」这类清晰度标签冲掉。
+// 返回全量而不是当前页：翻页时序号必须保持全局连续（第 49 集仍是第 49 集）。
+export function epLabels(names:string[]):string[]{
+const raw=names.map((name,i)=>epLabel(name,i))
+if(names.length<=8)return raw
+const uniq=raw.filter((x,i,list)=>list.indexOf(x)===i)
+if(uniq.length<Math.ceil(raw.length*0.7)){
+return names.map((_,i)=>'第'+String(i+1)+'集')
+}
+return raw
 }
 
+// ===== 合并自 migrate.ts（减少根目录文件数，编译二分）=====
+// MIGRATION-OLD-PATH-BEGIN
+// 旧名迁移决策纯层：只算计划、不碰文件系统与 Storage，离线可测（tests/check_migrate.mjs）。
+// 1.0.5 起内部命名统一 VPlayer：数据目录 Documents/VPlayer、Storage 键 vp*。
+// 旧数据目录有两个（由新到旧）：Documents/VideoHub-Demo（1.0.4 及以前）、
+// Documents/VideoHub（更早）。启动迁移按这个顺序逐个并入新目录：
+// 先迁的（较新的那份）先占位，后迁的只补缺，冲突时以新目录已有文件为准、
+// 不覆盖；唯一例外是 logs/diag.log，旧历史拼在新日志前面，不丢。
+// 本文件是旧名字面量唯一允许出现的地方之一（另一处是 index.tsx 的迁移执行块）。
+export const NEW_APP_DIR = 'VPlayer'
+export const LEGACY_APP_DIRS = ['VideoHub-Demo', 'VideoHub']
+export const DIAG_LOG_REL = 'logs/diag.log'
+// Storage 键 vh* → vp* 对照表（同后缀）。目录迁移标记 vhDirMigrated /
+// vhDirMigrating 不在此表：旧标记只证明「VideoHub 已迁到 VideoHub-Demo」，
+// 不能挡住本次 VideoHub-Demo → VPlayer，由目录迁移单独处理、迁完删除。
+export const LEGACY_STORAGE_KEYS = [
+['vhFollow', 'vpFollow'],
+['vhScope', 'vpScope'],
+['vhSearchHistory', 'vpSearchHistory'],
+['vhSiteFavs', 'vpSiteFavs'],
+['vhSiteImported', 'vpSiteImported'],
+['vhSourceSites2', 'vpSourceSites2'],
+['vhKeepaliveAssetSize', 'vpKeepaliveAssetSize'],
+['vhBkRejectedAt', 'vpBkRejectedAt'],
+['vhKeeperDeniedUntil', 'vpKeeperDeniedUntil'],
+]
+function normRelList(files) {
+const seen = new Set()
+const out = []
+for (const f of files || []) {
+const rel = String(f == null ? '' : f).replace(/^\/+/, '')
+if (!rel || seen.has(rel)) continue
+seen.add(rel)
+out.push(rel)
+}
+return out.sort()
+}
+// 输入旧/新目录的相对文件清单，输出逐文件搬移计划：
+//  move          新目录没有 → 搬过去
+//  merge-log     两边都有 diag.log → 旧历史拼到新日志前面，再删旧文件
+//  skip-existing 两边都有其它文件 → 以新目录为准，旧副本随旧目录清理删除
+// 新目录不存在/为空时全部是 move（整体搬）；旧目录为空时计划为空。
+export function planDirMigration(oldFiles, newFiles) {
+const olds = normRelList(oldFiles)
+const news = new Set(normRelList(newFiles))
+const actions = []
+let moves = 0, merges = 0, skips = 0
+for (const rel of olds) {
+if (!news.has(rel)) { actions.push({ rel, kind: 'move' }); moves++ }
+else if (rel === DIAG_LOG_REL) { actions.push({ rel, kind: 'merge-log' }); merges++ }
+else { actions.push({ rel, kind: 'skip-existing' }); skips++ }
+}
+return { actions, moves, merges, skips, total: olds.length }
+}
+// 计划执行结果汇总：有任何文件没迁成（或目录读不出来）即未完成——
+// 旧目录必须保留、完成标记不能打，下次启动重试；源清单据此不做缺失清理。
+export function summarizeMigration(failedCount) {
+const failed = Math.max(0, Number(failedCount) || 0)
+return { failed, complete: failed === 0, keepOldDir: failed > 0, incomplete: failed > 0 }
+}
+// Storage 键搬移计划：oldPresent/newPresent 是「键有值」的键名集合（数组或 Set）。
+//  旧有新无 → move（搬值并删旧键）；两边都有 → drop-old（以新键为准，删旧键）；
+//  旧无 → none（不动）。
+export function planStorageKeyMigration(pairs, oldPresent, newPresent) {
+const has = (s, k) => (s instanceof Set ? s.has(k) : (s || []).includes(k))
+return (pairs || []).map(([from, to]) => {
+if (!has(oldPresent, from)) return { from, to, kind: 'none' }
+return { from, to, kind: has(newPresent, to) ? 'drop-old' : 'move' }
+})
+}
+
+// MIGRATION-OLD-PATH-END
+
+// ---- 原 dedupe.ts 纯层（2026-12-26 编译结构回归合并，注释保留）----
+// 判定规则（从强到弱）：
+//   1. 内容指纹相同 → 一定是同一份源，跳过（或覆盖，内容相同没有区别）。
+//   2. 名称归一后相同、内容不同 → 同一个源的新版本，覆盖原文件而不是新增一条。
+//   3. 名称不同、内容也不同 → 新源。
+// 名称归一：去扩展名、去空白、去「(xxx)」「【xxx】」这类后缀、小写，这样
+// 「示例影院」「示例影院.json」「示例影院 (1)」都会归一到同一个键。
+// 源库去重：导入几百个订阅时，同一份源会被反复导入（同一部剧常挂着好几个
+// 一模一样的条目、或者用户把同一个订阅点了几次「抓取」）。重复条目会让源库列表
+// 变长、全源搜索把同一个源搜 N 遍（时间成倍增加），结果里也会出现重复卡片。
+export type ExistingSource={file:string,name:string}
+export type IncomingSource={name:string,body:string}
+export type DedupeAction='add'|'replace'|'skip'
+export type DedupePlan={action:DedupeAction;name:string;body:string;file?:string}
+export type DedupeStats={added:number,updated:number,skipped:number}
+export function normName(raw:string):string{
+let s=String(raw??'').trim()
+ // 去掉导入时可能带上的副本后缀：「xxx (1)」「xxx(2)」「xxx 副本」
+s=s.replace(/\s*[（(]\s*\d+\s*[)）]\s*$/,'')
+s=s.replace(/\s*副本\s*$/,'')
+ // 去掉扩展名（.json/.py/.js/.txt）与所有空白
+s=s.replace(/\.(json|py|js|txt|list|m3u)$/i,'')
+s=s.replace(/\s+/g,'')
+return s.toLowerCase()
+}
+// 源文件的文件名（不含目录）。同一份源包被复制进不同目录时，路径不同、
+// 文件名相同 —— 真机上是几百个源、十几批，每批「首败」都在 #10 且同名，
+// 就是这个形态。去重得能看见文件名本身，所以单独抽出来。
+export function baseNameOf(file:string):string{
+const s=String(file??'').replace(/\\/g,'/')
+const i=s.lastIndexOf('/')
+return (i>=0?s.slice(i+1):s).trim().toLowerCase()
+}
+// djb2：对压缩掉空白的内容算指纹。不同缩进/换行的同一份 JSON 会得到同一个值，
+// 这正是「内容相同」的判据；换行与空格不改变语义。
+export function fingerprint(body:string):string{
+const s=String(body??'').replace(/\s+/g,'')
+let h=5381
+for(let i=0;i<s.length;i++){
+h=((h*33)^s.charCodeAt(i))>>>0
+}
+return h.toString(36)+'-'+String(s.length)
+}
+// 给定已有列表与本批要写入的源，算出每个源该 add / replace / skip。
+// fpOf 负责读已有文件的内容指纹（调用方传异步读盘；同名项才会被问到）。
+export async function planBatch(
+existing:ExistingSource[],
+incoming:IncomingSource[],
+fpOf?:(file:string)=>Promise<string>|string
+):Promise<DedupePlan[]>{
+const byName=new Map<string,ExistingSource>()
+for(const e of existing){
+const k=normName(e.name)
+if(!k)continue
+  // 同名多条（历史遗留的重复）取第一条：后续的由「去重」按钮清理。
+if(!byName.has(k))byName.set(k,e)
+}
+const seenFp=new Set<string>()
+const seenName=new Set<string>()
+const plans:DedupePlan[]=[]
+for(const s of incoming){
+const body=String(s.body??'')
+if(!body)continue
+const name=String(s.name??'').trim()
+const key=normName(name)
+const fp=fingerprint(body)
+  // 同一次导入里出现两遍（比如两个订阅都列举了同一个源）：只写一次。
+if(seenFp.has(fp)||(key&&seenName.has(key))){
+plans.push({action:'skip',name,body})
+continue
+}
+seenFp.add(fp)
+if(key)seenName.add(key)
+const hit=key?byName.get(key):undefined
+if(!hit){
+plans.push({action:'add',name,body})
+continue
+}
+let oldFp=''
+if(fpOf){
+try{oldFp=fingerprint(await fpOf(hit.file))}catch(e){oldFp=''}
+}
+  // 读不到旧文件（文件被删/损坏）时当作「要更新」，覆盖到同名条目上，
+  // 这样不会因为一次读失败又新增一条重复。
+if(oldFp&&oldFp===fp)plans.push({action:'skip',name,body,file:hit.file})
+else plans.push({action:'replace',name,body,file:hit.file})
+}
+return plans
+}
+export function tally(plans:DedupePlan[]):DedupeStats{
+const st:DedupeStats={added:0,updated:0,skipped:0}
+for(const p of plans){
+if(p.action==='add')st.added++
+else if(p.action==='replace')st.updated++
+else st.skipped++
+}
+return st
+}
+// 已有源列表按「名称归一 + 内容指纹」去重：保留第一条，指纹相同的后续条目删掉。
+// 同名但内容不同的保留（可能是同名不同站的两个源，宁可多留也不误删）。
+// 返回要保留的条目与要移除的条目，调用方负责落 Storage（删文件属破坏性操作，不做）。
+export async function dedupeExisting(
+existing:ExistingSource[],
+fpOf?:(file:string)=>Promise<string>|string
+):Promise<{keep:ExistingSource[],drop:ExistingSource[]}>{
+return (async()=>{
+const keep:ExistingSource[]=[]
+const drop:ExistingSource[]=[]
+const byNameFp=new Map<string,string>()  // name|fp → 首次出现的文件
+const byFp=new Map<string,string>()      // fp → 首次出现的文件（不同名的同内容源）
+const seenFile=new Set<string>()
+for(const e of existing){
+if(seenFile.has(e.file)){drop.push(e);continue}
+seenFile.add(e.file)
+let fp=''
+if(fpOf){
+try{fp=fingerprint(await fpOf(e.file))}catch(err){fp=''}
+}
+const key=normName(e.name)
+if(fp){
+const hit=byFp.get(fp)
+if(hit){drop.push(e);continue}
+byFp.set(fp,e.file)
+}
+if(key&&fp){
+const prev=byNameFp.get(key)
+if(prev&&prev===fp){drop.push(e);continue}
+if(!prev)byNameFp.set(key,fp)
+}
+keep.push(e)
+}
+return {keep,drop}
+})()
+}
+// —— 孤儿文件判定 ——
+// saveSources 落盘的文件名是 import_<毫秒>_<序号>.<ext>。同名源重新导入
+// （replace）时旧文件曾被留在存档目录里，启动孤儿登记又把它按文件名当新源
+// 加回清单，源库就被旧版本撑大（真实数量与显示数量不一致）。区分口径：
+//   · 未登记的 import_* 文件 = 已被新版本取代/已删源的旧文件，不登记、清理；
+//   · 用户手动放进存档目录的文件（有意义的文件名）才补登记，
+//     但与清单内源同名（normName）或内容指纹相同的是旧副本，同样不登记。
+// 清单为空（_index 丢失、靠目录恢复）时不按此规则清理，全部登记救回源库。
+export function importFileStamp(file:string):number|null{
+const m=/^import_(\d+)_(\d+)\.(?:py|js|json)$/i.exec(baseNameOf(file))
+return m?Number(m[1])*100000+Number(m[2]):null
+}
+export function isGeneratedImportFile(file:string):boolean{
+return importFileStamp(file)!==null
+}
+// 已被孤儿登记误加回清单的条目：文件名是 import_* 且显示名就是文件名本身
+// （登记时按文件名起名），与正常导入的源（显示名是源名）可区分。
+export function isAdoptedOrphanEntry(e:ExistingSource):boolean{
+if(!isGeneratedImportFile(e.file))return false
+const stem=baseNameOf(e.file).replace(/\.(py|js|json)$/i,'')
+return normName(e.name)===normName(stem)
+}
+// 清单已被孤儿登记撑大时的收敛：误登记的孤儿条目移出；同名组保留最新一份
+// （import 时间戳最大者，无时间戳的排最后、保持原顺序），其余移出。
+// 清单里全是误登记形态（清单丢失后靠目录恢复的）时不清理，避免把源库清零。
+export function pruneInflatedIndex(existing:ExistingSource[]):{keep:ExistingSource[],drop:ExistingSource[]}{
+const drop:ExistingSource[]=[]
+let rest=existing.slice()
+const adopted=rest.filter(isAdoptedOrphanEntry)
+if(adopted.length&&adopted.length<rest.length){
+const ids=new Set(adopted.map(e=>e.file))
+drop.push(...adopted)
+rest=rest.filter(e=>!ids.has(e.file))
+}
+const groups=new Map<string,ExistingSource[]>()
+for(const e of rest){
+const k=normName(e.name)
+if(!k)continue
+const g=groups.get(k)
+if(g)g.push(e);else groups.set(k,[e])
+}
+const dropFiles=new Set<string>()
+for(const g of groups.values()){
+if(g.length<2)continue
+let best=g[0]
+for(const e of g){
+const s=importFileStamp(e.file)??-1
+const bs=importFileStamp(best.file)??-1
+if(s>bs)best=e
+}
+for(const e of g)if(e!==best)dropFiles.add(e.file)
+}
+if(dropFiles.size){
+drop.push(...rest.filter(e=>dropFiles.has(e.file)))
+rest=rest.filter(e=>!dropFiles.has(e.file))
+}
+return {keep:rest,drop}
+}
+// 目录里未登记文件 → 补登记 / 清理孤儿 的计划（纯函数，调用方负责删文件）。
+// knownFingerprints / orphanFingerprints 可选：给了才做内容指纹比对。
+export function planOrphanAdoption(
+known:ExistingSource[],
+dirFiles:string[],
+opts?:{gone?:Set<string>,skip?:Set<string>,knownFingerprints?:Set<string>,orphanFingerprints?:Map<string,string>}
+):{adopt:ExistingSource[],prune:string[]}{
+const adopt:ExistingSource[]=[]
+const prune:string[]=[]
+const have=new Set(known.map(s=>s.file))
+const gone=opts?.gone??new Set<string>()
+const skip=opts?.skip??new Set<string>()
+const knownNames=new Set(known.map(s=>normName(s.name)).filter(Boolean))
+for(const n of dirFiles){
+if(!/\.(py|js|json)$/i.test(n))continue
+if(have.has(n)||gone.has(n)||skip.has(n))continue
+const stem=n.replace(/\.(py|js|json)$/i,'')
+  // 清单非空时，未登记的 import_* 必是被取代/已删的旧文件；清单为空是恢复场景，登记救回。
+if(known.length&&isGeneratedImportFile(n)){prune.push(n);continue}
+if(knownNames.has(normName(stem))){prune.push(n);continue}
+const fp=opts?.orphanFingerprints?.get(n)
+if(fp&&opts?.knownFingerprints?.has(fp)){prune.push(n);continue}
+adopt.push({file:n,name:stem})
+}
+return {adopt,prune}
+}
+
+// ---- 原 extract.ts 纯层（2026-12-26 编译结构回归合并，注释保留）----
+// 认的形态（与 runtime.py / cms.ts 的落盘口径对齐）：
+//   cms    —— {sources:[{type:'cms',url}]} 或扁平 {url/api/searchurl/detailurl}
+//   v2     —— website_v2 规则（siteURL / searchUrl / detailUrl 等模板）
+//   legacy —— {zhanyuan:{websearchurl,…}} 老站源
+//   spider —— .py / .js 源代码里写死的站点地址（变量赋值优先、api.php 特征加权）
+// 提取不到返回 null，界面就不显示域名，不猜。
+// ============ 源站链接提取纯层 ============
+// 用户导入的源文件/链接落进源库后，自动从源正文里解析出它指向的源站链接，
+// 在源库列表里标出域名：同名源靠域名区分、失效源靠域名排查、过滤也能按域名搜。
+// 只做纯文本/纯 JSON 解析，不发网络请求，离线可测（tests/check_extract.mjs）。
+export type SourceSite = {site: string; host: string; kind: 'cms' | 'v2' | 'legacy' | 'spider'}
+// 明显不是源站的域名：示例、文档、静态资源、代码托管、测试流。
+const NOISE_HOST = /(^|\.)(example\.(com|org|net|test)|w3\.org|github\.com|githubusercontent\.com|gstatic\.com|googleapis\.com|cloudflare\.com|jsdelivr\.net|unpkg\.com|mux\.dev|scripting\.fun)$/i
+const NOISE_EXT = /\.(css|js|mjs|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|mp4|m3u8|ts)(?:$|[?#])/i
+/** 把候选地址清洗成可展示的源站链接；不像 http 地址返回 ''。 */
+export function cleanSiteUrl(raw: any): string {
+let s = String(raw == null ? '' : raw).trim()
+if (!s) return ''
+  // 模板占位（{keyword}、{{wd}}、%s、## 等）之后的部分不是地址本身，截掉。
+s = s.split(/[{<]/)[0].split('##')[0].trim()
+s = s.replace(/[\s'"`,;)\]}>]+$/, '')
+if (!/^https?:\/\//i.test(s)) return ''
+  // 地址里带账号密码的只留主机部分展示，凭据不进界面也不进缓存。
+s = s.replace(/^(https?:\/\/)[^/@\s]+@/i, '$1')
+const m = s.match(/^(https?):\/\/([^/?#\s]+)([^?#\s]*)/i)
+if (!m) return ''
+const host = m[2].toLowerCase()
+if (!host.includes('.') && host !== 'localhost') return ''
+if (NOISE_HOST.test(host)) return ''
+const path = m[3] || ''
+if (NOISE_EXT.test(path)) return ''
+  // 源站链接只留 origin：CMS 的 api.php/provide/vod 是接口地址，点开是一坨 JSON，
+  // 不是源站主页（真机实测）。接口域名与站点同域时 origin 就是主页。
+return m[1].toLowerCase() + '://' + host
+}
+export function siteHost(site: string): string {
+const m = String(site || '').match(/^https?:\/\/([^/?#]+)/i)
+return m ? m[1].toLowerCase() : ''
+}
+function firstUrl(obj: any, keys: string[]): string {
+if (!obj || typeof obj !== 'object') return ''
+for (const k of keys) {
+const v = cleanSiteUrl(obj[k])
+if (v) return v
+}
+return ''
+}
+const CMS_KEYS = ['url', 'api', 'apiUrl', 'searchurl', 'detailurl', 'searchUrl', 'detailUrl']
+const V2_KEYS = ['siteURL', 'siteUrl', 'homeUrl', 'baseUrl', 'searchUrl', 'detailUrl', 'url']
+const LEGACY_KEYS = ['websearchurl', 'searchUrl', 'detailurl', 'url']
+function fromJson(parsed: any): SourceSite | null {
+if (!parsed || typeof parsed !== 'object') return null
+  // 落盘的 CMS 形态：{sources:[条目]}，取第一条。
+if (Array.isArray(parsed.sources) && parsed.sources.length) {
+const site = firstUrl(parsed.sources[0], CMS_KEYS)
+if (site) return {site, host: siteHost(site), kind: 'cms'}
+}
+if (parsed.zhanyuan && typeof parsed.zhanyuan === 'object') {
+const site = firstUrl(parsed.zhanyuan, LEGACY_KEYS)
+if (site) return {site, host: siteHost(site), kind: 'legacy'}
+}
+const kind = String(parsed.type ?? '')
+if (parsed.schema === 'any.website-source/v2' || kind === 'website_v2' || kind === 'generic_web') {
+const site = firstUrl(parsed, V2_KEYS)
+if (site) return {site, host: siteHost(site), kind: 'v2'}
+}
+if (kind === 'cms' || parsed.api || parsed.searchurl || parsed.detailurl) {
+const site = firstUrl(parsed, CMS_KEYS)
+if (site) return {site, host: siteHost(site), kind: 'cms'}
+}
+  // 陌生 JSON 结构：浅层找一遍常见字段，再往 data/list/items 里深挖一层。
+const site = firstUrl(parsed, [...V2_KEYS, ...CMS_KEYS, 'websearchurl'])
+if (site) return {site, host: siteHost(site), kind: 'v2'}
+for (const k of ['data', 'list', 'items', 'sites', 'result']) {
+const v = parsed[k]
+const first = Array.isArray(v) ? v[0] : v
+if (first && typeof first === 'object') {
+const hit = fromJson(first)
+if (hit) return hit
+}
+}
+return null
+}
+/** .py / .js 源代码：给每个出现的地址打分，取最像源站的那个。 */
+function fromCode(body: string): SourceSite | null {
+const scores = new Map<string, number>()
+const add = (raw: string, weight: number) => {
+const site = cleanSiteUrl(raw)
+if (!site) return
+scores.set(site, (scores.get(site) || 0) + weight)
+}
+  // 变量赋值最可信：self.api = '…' / host = "…" / base_url: '…'
+const assignRe = /(?:api|host|base_?url|site_?url|domain|url|地址|站点)\s*[:=]\s*['"`](https?:\/\/[^'"`\s]{4,300})['"`]/gi
+let m: RegExpExecArray | null
+while ((m = assignRe.exec(body))) add(m[1], 10)
+  // 无协议域名赋值：host = 'www.xxx.com'（运行时再拼 https://）
+const bareHostRe = /(?:api|host|base_?url|site_?url|domain)\s*[:=]\s*['"`]([a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,})(?:\/[^'"`\s]*)?['"`]/gi
+while ((m = bareHostRe.exec(body))) add('https://' + m[1], 9)
+  // 其余裸地址：api.php/provide/vod 特征最强，普通地址按出现次数计。
+const bareRe = /https?:\/\/[^\s'"`<>()\[\]{}]+/gi
+while ((m = bareRe.exec(body))) {
+const raw = m[0]
+add(raw, /api\.php|provide\/vod/i.test(raw) ? 8 : 1)
+}
+let best = ''
+let bestScore = 0
+scores.forEach((score, site) => {
+if (score > bestScore) { bestScore = score; best = site }
+})
+if (!best) return null
+return {site: best, host: siteHost(best), kind: 'spider'}
+}
+/** 从一份源正文提取源站链接；file 只用来判断 .json 还是代码。 */
+export function extractSourceSite(body: string, file = ''): SourceSite | null {
+const text = String(body == null ? '' : body).trim()
+if (!text) return null
+if (/\.json$/i.test(file) || text.startsWith('{') || text.startsWith('[')) {
+try {
+const hit = fromJson(JSON.parse(text.replace(/^\uFEFF/, '')))
+if (hit) return hit
+} catch (e) { /* JSON 坏了就按代码文本扫，不放弃 */ }
+}
+return fromCode(text)
+}
+
+// ============ 直播源解析纯层（原 live.ts，2026-12-26 合并减少文件数） ============
+// ============ 直播源解析纯层 ============
+// 只做纯文本 / 纯 JSON 解析，不发网络请求，离线可测。
+// 识别三种常见形态：
+//   1. M3U 播放列表（#EXTINF 带 group-title / tvg-name / tvg-logo，
+//      #EXTGRP 分组，#EXTVLCOPT 带 User-Agent / Referer）；
+//   2. TXT 频道表（「分组,#genre#」分段，「频道名,地址」逐行，
+//      同一频道多线路用 # 分隔多个地址）；
+//   3. JSON 频道数组（[{name,url,group}] / {channels:[…]} 等）。
+// 同名同分组的频道合并成一条，多条地址就是它的多条线路。
+export type LiveLine = { url: string, headers?: Record<string, string> }
+export type LiveChannel = { name: string, group: string, logo: string, lines: LiveLine[] }
+const DEFAULT_GROUP = '未分组'
+function cleanName(s) {
+return String(s == null ? '' : s).replace(/\s+/g, ' ').trim()
+}
+/** 频道唯一键：分组 + 名称（收藏与合并都用它）。 */
+export function liveChannelKey(ch) {
+return String(ch?.group || DEFAULT_GROUP) + '|' + String(ch?.name || '')
+}
+/** 地址看起来能不能交给播放器：只收 http(s) 直链。 */
+export function isLiveUrl(u) {
+return /^https?:\/\/\S+$/i.test(String(u == null ? '' : u).trim())
+}
+/** 文本是不是直播播放列表（M3U 或 TXT 频道表），与订阅 JSON / 目录页区分。 */
+export function isLivePlaylistText(text) {
+const t = String(text == null ? '' : text)
+if (!t.trim()) return false
+  // JSON 一律不是直播文本：分享包/订阅 JSON 的源正文里常带 #EXTINF 等字符串，
+  // 按文本嗅探会把备份源文件误判成直播表、导入 0 个源。JSON 频道表走 parseLiveJson。
+const head = t.trimStart()
+if (head.startsWith('{') || head.startsWith('[')) return false
+if (/#EXTM3U/i.test(t.slice(0, 512))) return true
+if (/#EXTINF\s*:/i.test(t)) return true
+  // TXT 频道表：有 #genre# 分段，或多行「名称,http 地址」。
+if (/#genre#/i.test(t)) return true
+let hits = 0
+for (const line of t.split(/\r?\n/)) {
+if (/^[^,\s][^,]{0,60},\s*https?:\/\//i.test(line.trim())) hits++
+if (hits >= 3) return true
+}
+return false
+}
+function attrOf(extinf, key) {
+const re = new RegExp(key + '\\s*=\\s*"([^"]*)"', 'i')
+const m = re.exec(extinf)
+if (m) return m[1].trim()
+const re2 = new RegExp(key + "\\s*=\\s*'([^']*)'", 'i')
+const m2 = re2.exec(extinf)
+return m2 ? m2[1].trim() : ''
+}
+/** 解析 M3U / TXT 直播文本 → 频道列表（同名同分组已合并线路）。 */
+export function parseLivePlaylist(text) {
+const raw = String(text == null ? '' : text).replace(/^﻿/, '')
+const out = []
+const byKey = {}
+const add = (name, group, logo, url, headers) => {
+const nm = cleanName(name)
+const u = String(url == null ? '' : url).trim()
+if (!nm || !isLiveUrl(u)) return
+const grp = cleanName(group) || DEFAULT_GROUP
+const key = grp + '|' + nm
+let ch = byKey[key]
+if (!ch) {
+ch = { name: nm, group: grp, logo: String(logo || '').trim(), lines: [] }
+byKey[key] = ch
+out.push(ch)
+}
+if (!ch.logo && logo) ch.logo = String(logo).trim()
+if (ch.lines.some(l => l.url === u)) return
+const line = { url: u }
+if (headers && Object.keys(headers).length) line.headers = { ...headers }
+ch.lines.push(line)
+}
+const lines = raw.split(/\r?\n/)
+let pending = null // {name, group, logo, headers}
+let txtGroup = DEFAULT_GROUP
+for (const rawLine of lines) {
+const line = rawLine.trim()
+if (!line) continue
+if (/^#EXTM3U/i.test(line)) continue
+if (/^#EXTINF\s*:/i.test(line)) {
+      // 频道名在最后一个逗号之后（属性值里可能带逗号，先剥掉带引号的属性段再找）。
+const noAttrs = line.replace(/[A-Za-z-]+="[^"]*"/g, '')
+const comma = noAttrs.lastIndexOf(',')
+const name = comma >= 0 ? noAttrs.slice(comma + 1) : ''
+pending = {
+name: cleanName(name) || cleanName(attrOf(line, 'tvg-name')),
+group: cleanName(attrOf(line, 'group-title')) || txtGroup,
+logo: attrOf(line, 'tvg-logo'),
+headers: {}
+}
+continue
+}
+if (/^#EXTGRP\s*:/i.test(line)) {
+txtGroup = cleanName(line.replace(/^#EXTGRP\s*:/i, '')) || DEFAULT_GROUP
+if (pending && (!pending.group || pending.group === DEFAULT_GROUP)) pending.group = txtGroup
+continue
+}
+if (/^#EXTVLCOPT\s*:/i.test(line)) {
+const opt = line.replace(/^#EXTVLCOPT\s*:/i, '')
+const eq = opt.indexOf('=')
+if (pending && eq > 0) {
+const k = opt.slice(0, eq).trim().toLowerCase()
+const v = opt.slice(eq + 1).trim()
+if (v && (k === 'http-user-agent' || k === 'user-agent')) pending.headers['User-Agent'] = v
+if (v && (k === 'http-referrer' || k === 'http-referer' || k === 'referer' || k === 'referrer')) pending.headers['Referer'] = v
+}
+continue
+}
+if (line.startsWith('#')) continue
+if (isLiveUrl(line)) {
+      // M3U 的地址行；没有 #EXTINF 时用地址末段当频道名兜底。
+if (pending) {
+add(pending.name, pending.group, pending.logo, line, pending.headers)
+pending = null
+} else {
+const seg = line.split(/[?#]/)[0].split('/').filter(Boolean).pop() || '频道'
+add(seg.replace(/\.(m3u8?|ts|mp4)$/i, ''), txtGroup, '', line, null)
+}
+continue
+}
+    // TXT 频道表：「分组,#genre#」或「频道名,地址[#地址2]」。
+const comma = line.indexOf(',')
+if (comma > 0) {
+const left = cleanName(line.slice(0, comma))
+const right = line.slice(comma + 1).trim()
+if (/^#genre#$/i.test(right)) {
+txtGroup = left || DEFAULT_GROUP
+continue
+}
+      // 地址段可能用 # 分隔多线路；但地址自身的 # 片段不能误切：
+      // 只在「#http」处切。
+const urls = right.split(/#(?=https?:\/\/)/i).map(s => s.trim()).filter(isLiveUrl)
+for (const u of urls) add(left, txtGroup, '', u, null)
+continue
+}
+    // 「频道名$地址」形态。
+const dollar = line.indexOf('$')
+if (dollar > 0) {
+const u = line.slice(dollar + 1).trim()
+if (isLiveUrl(u)) add(line.slice(0, dollar), txtGroup, '', u, null)
+}
+}
+return out
+}
+/** JSON 频道表 → 频道列表；认不出返回空数组。 */
+export function parseLiveJson(data) {
+let arr = null
+if (Array.isArray(data)) arr = data
+else if (data && typeof data === 'object') {
+for (const k of ['channels', 'channel', 'list', 'data', 'items']) {
+if (Array.isArray(data[k])) { arr = data[k]; break }
+}
+}
+if (!arr) return []
+const out = []
+const byKey = {}
+for (const it of arr) {
+if (!it || typeof it !== 'object') continue
+const name = cleanName(it.name || it.title || it.channel)
+if (!name) continue
+const group = cleanName(it.group || it.groupTitle || it.category || it.type) || DEFAULT_GROUP
+const rawUrls = []
+const pushUrl = (v) => {
+if (typeof v === 'string') rawUrls.push(...v.split(/#(?=https?:\/\/)/i))
+else if (Array.isArray(v)) v.forEach(pushUrl)
+else if (v && typeof v === 'object' && typeof v.url === 'string') rawUrls.push(v.url)
+}
+pushUrl(it.url); pushUrl(it.urls); pushUrl(it.lines); pushUrl(it.playUrl)
+const urls = rawUrls.map(s => String(s).trim()).filter(isLiveUrl)
+if (!urls.length) continue
+const key = group + '|' + name
+let ch = byKey[key]
+if (!ch) {
+ch = { name, group, logo: String(it.logo || it.icon || '').trim(), lines: [] }
+byKey[key] = ch
+out.push(ch)
+}
+for (const u of urls) {
+if (!ch.lines.some(l => l.url === u)) ch.lines.push({ url: u })
+}
+}
+return out
+}
+/**
+ * 合集 / 订阅 JSON 里指向直播播放列表的引用（TVBox 的 lives 等）：
+ * [{name,url}]，地址须是 http(s) 且像播放列表（.m3u/.m3u8/.txt 或带 live 字段名）。
+ * 只提取引用、不抓取；抓取与入库由界面层做。
+ */
+export function livePlaylistRefs(data) {
+const out = []
+const seen = {}
+const push = (name, url) => {
+const u = String(url == null ? '' : url).trim()
+if (!isLiveUrl(u) || seen[u]) return
+seen[u] = true
+out.push({ name: cleanName(name) || '直播源', url: u })
+}
+const walk = (j, depth) => {
+if (!j || depth > 3 || typeof j !== 'object') return
+if (Array.isArray(j)) { j.forEach(it => walk(it, depth + 1)); return }
+for (const k of ['lives', 'live', 'liveSources', 'iptv']) {
+const v = j[k]
+if (Array.isArray(v)) {
+for (const it of v) {
+if (typeof it === 'string') push('', it)
+else if (it && typeof it === 'object') push(it.name || it.title, it.url || it.api || it.link)
+}
+} else if (typeof v === 'string') push(j.name || j.title, v)
+else if (v && typeof v === 'object') push(v.name || j.name, v.url || v.api)
+}
+for (const k of ['data', 'config', 'list']) {
+if (j[k] && typeof j[k] === 'object' && !Array.isArray(j[k])) walk(j[k], depth + 1)
+}
+}
+walk(data, 0)
+return out
+}
+/** 分组清单（保持首次出现顺序）+ 每组频道数。 */
+export function liveGroups(channels) {
+const out = []
+const at = {}
+for (const ch of channels || []) {
+const g = String(ch?.group || DEFAULT_GROUP)
+if (at[g] == null) { at[g] = out.length; out.push({ name: g, count: 0 }) }
+out[at[g]].count++
+}
+return out
+}
+
+// ============ 后台保活（原 keepalive.ts，2026-12-26 合并减少文件数防编译失败） ============
+// 背景：全源搜索要跑几分钟，用户切后台/熄屏后 iOS 会挂起脚本，搜索就断了。
+// 两条保活路：
+//   audio —— 宿主的 BackgroundKeeper（借后台音频资源）。TF/PRO 账户可用且完全无感；
+//            正式版非 PRO 会被拒，还可能弹升级提示，所以被拒后要记冷却、别反复申请。
+//   pip   —— 一段静音循环视频进系统画中画小窗。正式版非 PRO 也能用（SideInstaller
+//            非 TF 版就是靠它在配对时保活），代价是屏幕上会多一个小窗。
+// 策略：auto 先试无感的 audio，被拒/不可用就自动落到 pip；用户也可直接选 pip
+// （非 PRO 账户免得先吃一次升级提示）或关掉。正在播放视频/直播时播放器本身
+// 就在保活，不再叠加任何一种。
+// ============ 后台保活决策纯层 ============
+// 只做判定，不碰任何宿主 API，离线可测（tests/check_keepalive.mjs）。
+export type KeeperSetting = 'auto' | 'pip' | 'off'
+export type KeeperPlan = 'audio' | 'pip' | 'none'
+export function normKeeperSetting(raw: any): KeeperSetting {
+return raw === 'pip' || raw === 'off' ? raw : 'auto'
+}
+export function planKeeper(
+setting: KeeperSetting,
+opts: { bkAvailable: boolean; bkDenied: boolean; playing: boolean },
+): KeeperPlan {
+if (setting === 'off') return 'none'
+if (opts.playing) return 'none'
+if (setting === 'pip') return 'pip'
+  // auto：BackgroundKeeper 可用且不在被拒冷却期，先走无感路线；
+  // 申请失败时调用方再落到 pip（见 fallbackKeeper）。
+if (opts.bkAvailable && !opts.bkDenied) return 'audio'
+return 'pip'
+}
+/** audio 申请失败后的落点：auto 落到 pip，其余不再尝试。 */
+export function fallbackKeeper(setting: KeeperSetting): KeeperPlan {
+return setting === 'auto' ? 'pip' : 'none'
+}
+// BackgroundKeeper 被拒后的冷却：30 天内完全不再调用它（申请、查状态、停止
+// 都算——宿主对任何 BackgroundKeeper API 都可能弹 TF/PRO 提示，真机实测
+// 每次搜索结束无条件 stopKeepAlive 就每次都弹）。冷却期直接走小窗待命，
+// 期满才重试一次；申请成功（TF/PRO 设备）清掉被拒记录，不受影响。
+export const BK_DENY_COOLDOWN_MS = 30 * 24 * 3600 * 1000
+export function bkDeniedUntil(rejectedAt: number): number {
+return rejectedAt > 0 ? rejectedAt + BK_DENY_COOLDOWN_MS : 0
+}
+export function isBkDenied(rejectedAt: number, now: number): boolean {
+return rejectedAt > 0 && now < bkDeniedUntil(rejectedAt)
+}
+/** 释放/关闭时要不要碰 BackgroundKeeper：只有音频保活真的开着、或申请超时
+ *  可能迟到成功时才需要收尾；被拒走小窗的轮次一次都别碰，免得弹提示。 */
+export function shouldTouchBk(opts: {audioActive: boolean; bkMaybeOn: boolean}): boolean {
+return opts.audioActive || opts.bkMaybeOn
+}
+// 小窗被系统停掉时的自动重启节制：最多重启 3 次、间隔至少 10 秒，
+// 超过就停手等用户手动重开，避免小窗反复闪烁打扰用户。
+export const PIP_MAX_RESTARTS = 3
+export const PIP_RESTART_COOLDOWN_MS = 10000
+export function shouldRestartPip(opts: {
+wanted: boolean
+userClosed: boolean
+restarts: number
+lastStartAt: number
+now: number
+}): boolean {
+return pipRestartDelayMs(opts) === 0
+}
+/** 还要等多久才能自动重启小窗；null 表示不再自动重启（任务结束/用户关掉/次数用完）。
+ *  冷却期内被系统停掉不能直接认输：调用方按这个延时排一次重试，
+ *  否则「刚启动就被停」永远撞在冷却期里，重启逻辑等于不存在。 */
+export function pipRestartDelayMs(opts: {
+wanted: boolean
+userClosed: boolean
+restarts: number
+lastStartAt: number
+now: number
+}): number | null {
+if (!opts.wanted || opts.userClosed) return null
+if (opts.restarts >= PIP_MAX_RESTARTS) return null
+return Math.max(0, PIP_RESTART_COOLDOWN_MS - (opts.now - opts.lastStartAt))
+}
+// 内嵌源视图的自愈升级：先用 2×2 近乎不可见的视图拉小窗（不打扰）；
+// 若宿主因此拒绝/失败，放大到 64×36 的小卡片再试（SideInstaller 验证过的尺寸），
+// 成功就保持这个尺寸，失败才认输。level 只升不降，避免来回闪烁。
+export type InlineLevel = 0 | 1
+export function nextInlineLevel(level: InlineLevel, outcome: 'started' | 'refused' | 'failed'): InlineLevel {
+if (outcome === 'started') return level
+return level === 0 ? 1 : 1
+}
+export function inlineFrame(level: InlineLevel): {width: number; height: number} {
+return level === 0 ? {width: 2, height: 2} : {width: 64, height: 36}
+}
+// 小窗停掉时区分「用户手动关」与「刚启动就被系统停掉」：
+// 运行满 3 秒后停掉按用户关闭处理（尊重，不自动重开）；
+// 3 秒内停掉更像启动失败，允许有限次自动重启。
+export const PIP_USER_CLOSE_MIN_MS = 3000
+export function isUserClose(startedAt: number, stoppedAt: number): boolean {
+return startedAt > 0 && stoppedAt - startedAt >= PIP_USER_CLOSE_MIN_MS
+}
+// 搜索进度行下方的保活状态文案；null 表示不显示这一行。
+export type KeeperUiState = 'off' | 'audio' | 'pip' | 'pip-armed' | 'pip-closed' | 'pip-failed' | 'none'
+export function keeperStatusText(state: KeeperUiState): string | null {
+switch (state) {
+    // 保活正常开启/待命时不显示提示（用户要求删掉搜索时的保活提示，diag 日志保留）；
+    // 只在小窗被关/没能开启时露一行警告 + 重新开启入口。
+case 'audio':
+case 'pip-armed':
+case 'pip':
+return null
+case 'pip-closed':
+return '小窗已被关闭：切后台后搜索可能被系统暂停'
+case 'pip-failed':
+return '小窗保活没能开启：切后台后搜索可能被系统暂停'
+default:
+return null
+}
+}
+
+// ============ 小窗保活循环视频素材（原 keepalive_asset.ts，2026-12-26 合并减少文件数） ============
+// 后台保活小窗的循环视频（480×270、8 秒、静音音轨），base64 内嵌。
+// 为什么不直接放 .mp4 文件：仓库走文本快照推送，二进制文件进不去；
+// 首次启用保活时由 runtime.py 的 materializeKeepalive 落盘到 App 根目录，之后复用。
+// 素材为本项目自制：深色底 + 品牌色播放标记 +「后台运行中」呼吸点，不含任何第三方内容。
+export const KEEPALIVE_MP4_SIZE=20100
+export const KEEPALIVE_MP4_B64=[
+'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAABWubW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAH0AAAQAAAQAA',
+'AAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAA',
+'CCN0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAA',
+'AAAAAAAAAAAAAABAAAAAAeAAAAEOAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAB9AAAAIAAABAAAAAAebbWRpYQAAACBtZGhk',
+'AAAAAAAAAAAAAAAAAAAwAAABgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAHRm1p',
+'bmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAABwZzdGJsAAAAqnN0c2QA',
+'AAAAAAAAAQAAAJphdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAeABDgBIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGli',
+'eDI2NAAAAAAAAAAAAAAAGP//AAAAMGF2Y0MBTUAV/+EAGGdNQBXswPBH9QgAAAMACAAAAwDAeLFs0AEABWjpeyyAAAAAFGJ0cnQA',
+'AAAAAAAwaAAAAAAAAAAYc3R0cwAAAAAAAAABAAAAYAAABAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAAuBjdHRzAAAAAAAAAFoAAAAB',
+'AAAIAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAADAAAAAABAAAEAAAAAAEAABAAAAAAAgAABAAAAAABAAAU',
+'AAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAA',
+'AAEAAAAAAAAAAQAABAAAAAABAAAMAAAAAAEAAAQAAAAAAQAADAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEA',
+'AAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQA',
+'AAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAACAAAAAABAAAQAAAAAAIAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAA',
+'AQAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAA',
+'EAAAAAACAAAEAAAAAAEAAAgAAAAAAQAAEAAAAAACAAAEAAAAAAEAABAAAAAAAgAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAA',
+'AAABAAAEAAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAAFAAAAAABAAAIAAAAAAEAAAAAAAAAAQAABAAAAAAB',
+'AAAMAAAAAAEAAAQAAAAAAQAADAAAAAABAAAEAAAAAAEAABAAAAAAAgAABAAAAAABAAAUAAAAAAEAAAgAAAAAAQAAAAAAAAABAAAE',
+'AAAAAAEAABQAAAAAAQAACAAAAAABAAAAAAAAAAEAAAQAAAAAAQAACAAAAAAoc3RzYwAAAAAAAAACAAAAAQAAAAIAAAABAAAAAgAA',
+'AAEAAAABAAABlHN0c3oAAAAAAAAAAAAAAGAAABh0AAACJwAAAF8AAABjAAAAGwAAAIYAAAA9AAAAsQAAAFUAAAAaAAAASAAAADsA',
+'AAAWAAAAIAAAAE0AAAA0AAAAFQAAABUAAABMAAAALwAAABUAAAAVAAAAewAAACwAAAClAAAAMQAAAJgAAABcAAAAFgAAABcAAABM',
+'AAAAQwAAABUAAAAVAAAAIQAAADAAAAATAAAAEQAAAGoAAAAwAAAAEQAAABMAAABJAAAAvQAAADwAAAAXAAAApwAAADsAAAAWAAAA',
+'GQAAAI4AAAAwAAAAFwAAAA8AAAAYAAAALQAAAA8AAAAPAAAAVgAAADAAAAAUAAAAUgAAAIoAAABCAAAAFgAAANIAAAA9AAAAIgAA',
+'AIEAAAAzAAAAFQAAABUAAABZAAAALgAAABgAAAATAAAAVwAAAC4AAAATAAAAFQAAAH8AAAAqAAAAiAAAACsAAABuAAAAOQAAABkA',
+'AABBAAAANwAAABYAAAAaAAAATwAAADIAAAAbAAAAFQAAABgAAAGMc3RjbwAAAAAAAABfAAAV3gAAMJAAADEHAAAxggAAMa8AADJN',
+'AAAynAAAM2UAADPSAAAz/gAANF4AADSrAAA02QAANREAADVwAAA1vAAANeMAADYQAAA2dAAANrUAADbiAAA3CQAAN5wAADfaAAA4',
+'lwAAOOAAADmKAAA5/gAAOiYAADpVAAA6uQAAOw4AADs7AAA7YgAAO5sAADvjAAA8CAAAPDEAADytAAA89QAAPRgAAD1DAAA9pAAA',
+'PnMAAD7HAAA+8AAAP68AAEACAABAKgAAQFsAAED7AABBQwAAQXIAAEGTAABBwwAAQgIAAEIpAABCSgAAQrgAAEMAAABDJgAAQ5AA',
+'AEQsAABEhgAARLQAAEWYAABF7QAARiEAAEa6AABHBQAARywAAEdZAABHxAAASBsAAEhFAABIcAAASN8AAEkfAABJSgAASXEAAEoI',
+'AABKSgAASuQAAEsnAABLpwAAS/gAAEwpAABMfAAATMsAAEzzAABNJQAATYYAAE3QAABOAwAATioAAAy1dHJhawAAAFx0a2hkAAAA',
+'AwAAAAAAAAAAAAAAAgAAAAAAAB9AAAAAAAAAAAAAAAABAQAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAA',
+'AAAAAAAAAAAAJGVkdHMAAAAcZWxzdAAAAAAAAAABAAAfQAAABAAAAQAAAAAMLW1kaWEAAAAgbWRoZAAAAAAAAAAAAAAAAAAArEQA',
+'BWYgVcQAAAAAAC1oZGxyAAAAAAAAAABzb3VuAAAAAAAAAAAAAAAAU291bmRIYW5kbGVyAAAAC9htaW5mAAAAEHNtaGQAAAAAAAAA',
+'AAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAC5xzdGJsAAAAfnN0c2QAAAAAAAAAAQAAAG5tcDRhAAAAAAAA',
+'AAEAAAAAAAAAAAACABAAAAAArEQAAAAAADZlc2RzAAAAAAOAgIAlAAIABICAgBdAFQAAAAAAfQAAAAg3BYCAgAUSEFblAAaAgIAB',
+'AgAAABRidHJ0AAAAAAAAfQAAAAg3AAAAIHN0dHMAAAAAAAAAAgAAAVkAAAQAAAAAAQAAAiAAAAO4c3RzYwAAAAAAAABOAAAAAQAA',
+'AAEAAAABAAAAAgAAAAQAAAABAAAABAAAAAMAAAABAAAABQAAAAQAAAABAAAABgAAAAMAAAABAAAABwAAAAQAAAABAAAACQAAAAMA',
+'AAABAAAACgAAAAQAAAABAAAACwAAAAMAAAABAAAADAAAAAQAAAABAAAADgAAAAMAAAABAAAADwAAAAQAAAABAAAAEAAAAAMAAAAB',
+'AAAAEQAAAAQAAAABAAAAEwAAAAMAAAABAAAAFAAAAAQAAAABAAAAFQAAAAMAAAABAAAAFgAAAAQAAAABAAAAFwAAAAMAAAABAAAA',
+'GAAAAAQAAAABAAAAGgAAAAMAAAABAAAAGwAAAAQAAAABAAAAHAAAAAMAAAABAAAAHQAAAAQAAAABAAAAHwAAAAMAAAABAAAAIAAA',
+'AAQAAAABAAAAIQAAAAMAAAABAAAAIgAAAAQAAAABAAAAJAAAAAMAAAABAAAAJQAAAAQAAAABAAAAJgAAAAMAAAABAAAAJwAAAAQA',
+'AAABAAAAKAAAAAMAAAABAAAAKQAAAAQAAAABAAAAKwAAAAMAAAABAAAALAAAAAQAAAABAAAALQAAAAMAAAABAAAALgAAAAQAAAAB',
+'AAAAMAAAAAMAAAABAAAAMQAAAAQAAAABAAAAMgAAAAMAAAABAAAAMwAAAAQAAAABAAAANQAAAAMAAAABAAAANgAAAAQAAAABAAAA',
+'NwAAAAMAAAABAAAAOAAAAAQAAAABAAAAOQAAAAMAAAABAAAAOgAAAAQAAAABAAAAPAAAAAMAAAABAAAAPQAAAAQAAAABAAAAPgAA',
+'AAMAAAABAAAAPwAAAAQAAAABAAAAQQAAAAMAAAABAAAAQgAAAAQAAAABAAAAQwAAAAMAAAABAAAARAAAAAQAAAABAAAARgAAAAMA',
+'AAABAAAARwAAAAQAAAABAAAASAAAAAMAAAABAAAASQAAAAQAAAABAAAASgAAAAMAAAABAAAASwAAAAQAAAABAAAATQAAAAMAAAAB',
+'AAAATgAAAAQAAAABAAAATwAAAAMAAAABAAAAUAAAAAQAAAABAAAAUgAAAAMAAAABAAAAUwAAAAQAAAABAAAAVAAAAAMAAAABAAAA',
+'VQAAAAQAAAABAAAAVwAAAAMAAAABAAAAWAAAAAQAAAABAAAAWQAAAAMAAAABAAAAWgAAAAQAAAABAAAAWwAAAAMAAAABAAAAXAAA',
+'AAQAAAABAAAAXgAAAAMAAAABAAAAXwAAAAsAAAABAAAFfHN0c3oAAAAAAAAAAAAAAVoAAAAXAAAABgAAAAYAAAAGAAAABgAAAAYA',
+'AAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAG',
+'AAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAA',
+'BgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAA',
+'AAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYA',
+'AAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAG',
+'AAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAA',
+'BgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAA',
+'AAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYA',
+'AAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAG',
+'AAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAA',
+'BgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAA',
+'AAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYA',
+'AAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAG',
+'AAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAAFwAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAA',
+'BgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAA',
+'AAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYA',
+'AAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAG',
+'AAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAA',
+'BgAAAAYAAAAGAAABjHN0Y28AAAAAAAAAXwAAMHkAADDvAAAxagAAMZ0AADI1AAAyigAAM00AADO6AAAz7AAANEYAADSZAAA0wQAA',
+'NPkAADVeAAA1pAAANdEAADX4AAA2XAAANqMAADbKAAA29wAAN4QAADfIAAA4fwAAOMgAADl4AAA55gAAOhQAADo9AAA6oQAAOvwA',
+'ADsjAAA7UAAAO4MAADvLAAA79gAAPBkAADybAAA83QAAPQYAAD0rAAA9jAAAPmEAAD6vAAA+3gAAP5cAAD/qAABAGAAAQEMAAEDp',
+'AABBKwAAQVoAAEGBAABBqwAAQfAAAEIRAABCOAAAQqAAAELoAABDFAAAQ3gAAEQaAABEbgAARJwAAEWGAABF1QAARg8AAEaiAABG',
+'7QAARxoAAEdBAABHsgAAR/IAAEgzAABIWAAASMcAAEkNAABJMgAASV8AAEnwAABKMgAAStIAAEsPAABLlQAAS+AAAEwRAABMagAA',
+'TLMAAEzhAABNDQAATXQAAE24AABN6wAAThgAAE5CAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAA',
+'AQAAAVoAAAABAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWp',
+'dG9vAAAAHWRhdGEAAAABAAAAAExhdmY2Mi4xMi4xMDIAAAAIZnJlZQAAOK5tZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gy',
+'NjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAt',
+'IGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTUgZGVibG9jaz0xOjA6MCBh',
+'bmFseXNlPTB4MToweDExMSBtZT1oZXggc3VibWU9OCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3Jhbmdl',
+'PTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MiA4eDhkY3Q9MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21h',
+'X3FwX29mZnNldD0tMiB0aHJlYWRzPTYgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9',
+'MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0zIGJfcHlyYW1pZD0yIGJf',
+'YWRhcHQ9MSBiX2JpYXM9MCBkaXJlY3Q9MyB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRf',
+'bWluPTEyIHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NTAgcmM9Y3JmIG1idHJlZT0xIGNyZj0yNi4w',
+'IHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAVvmWIhAAQ//7h',
+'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',
+].join('')

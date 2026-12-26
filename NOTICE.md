@@ -15,7 +15,13 @@
 - 苹果CMS v10 的 `ac=list` / `ac=detail` 参数与返回结构；
 - TVBox / CatVod Spider 的类名与方法签名（`homeContent` / `categoryContent` / `detailContent` /
   `searchContent` / `playerContent`）；
-- `website-source/v2` 声明式规则的字段语义（`searchUrl` / `scrape` 等）。
+- `website-source/v2` 声明式规则的字段语义（`searchUrl` / `scrape` 等）；
+- LX 音源脚本的 `lx` 接口约定（音源由使用者自行导入，本仓库不内置任何音源脚本）；
+- 音乐平台的公开搜索/发现接口（只取歌名、歌手、封面等元数据，播放地址由使用者导入的音源解析）；
+- PikPak 分享链接的匿名解析接口（`captcha/init`、`share/detail`、`share/file_info` 等）。
+  其中 Web 客户端标识、版本号、包名与签名盐链是该服务公开客户端的协议参数，
+  用于按其接口约定完成匿名分享解析，不是使用者凭据，也不含任何账号信息。
+  本项目与 PikPak 及各音乐平台均无隶属、合作或背书关系，相关名称与商标归各自权利人所有。
 
 ## 关于 `shims/`
 
@@ -30,5 +36,5 @@
 `sources/demo.py` 是**离线示例**：条目为虚构数据，播放地址指向公开的 HLS 测试流（Mux 的
 Big Buck Bunny 示例），不含任何影视作品。
 
-本仓库不包含任何真实站点源、站点域名或内容清单。使用者自行导入的源及其指向的内容，
+本仓库不包含任何真实站点源、站点域名、音源脚本、分享链接或内容清单。使用者自行导入的源、音源、分享链接及其指向的内容，
 其合法性与授权状态由使用者自行核实（见 [DISCLAIMER.md](DISCLAIMER.md)）。

@@ -11,6 +11,8 @@ _REQ_NONCE=''
 SHIMS=os.path.join(ROOT,'shims')
 if os.path.isdir(SHIMS) and SHIMS not in sys.path:
     sys.path.insert(0,SHIMS)
+                # 只在源真正重写了 homeVideoContent 时才回退：基类实现会转发回
+                # homeContent，白拉一次网络请求（也会让有状态源重复计数）。
 try:
     import vhsession
 except Exception:
@@ -25,6 +27,7 @@ except Exception:
 # 这里给 dumps 一个兜底：认不出的对象一律转成字符串，宁可丢一个字段，
 # 也不能丢整批结果。
 def _json_default(o):
+                    # 打印最近一次响应体，帮助诊断站点是否返回了空列表/反爬页面。
     try:
         return str(o)
     except Exception:
@@ -40,6 +43,7 @@ def _dump(obj):
 # 按签名可接受的位置参数个数截断（有 *args/**kwargs 的不动）。
 def _invoke_adapt(fn,args):
     """按函数签名截断参数，避免 TypeError。"""
+    # 从 request 提取 host 查缓存
     try:
         import inspect
         sig=inspect.signature(fn)
@@ -55,6 +59,7 @@ def _invoke_adapt(fn,args):
             max_pos-=1
         if len(args)>max_pos:
             args=args[:max_pos]
+        # 无法解析签名（内置函数等），直接调。
         return fn(*args)
     except (ValueError,TypeError):
         # 无法解析签名（内置函数等），直接调。
@@ -69,6 +74,8 @@ def _coerce_dict(res):
             parsed=json.loads(res)
             if isinstance(parsed,dict):return parsed
         except Exception:
+            # 并发路径不认的源（自定义 Spider 继承方式、模块级特殊写法等）
+            # 退回原路径，由它抛同样的错，错误文案保持原样。
             pass
     return {}
 
@@ -210,6 +217,8 @@ def load_spider_for(path,http=None,extend=''):
         raise ValueError('源文件不在允许的源目录（.py 或 .json）：'+path)
     if path.endswith('.json'):
         with open(path,'r',encoding='utf-8') as f:cfg=json.load(f)
+                # website_v2 规则（老站源由 cms.ts 映射成此形态）
+                # → 声明式引擎执行。
         if isinstance(cfg,dict) and (cfg.get('schema')=='any.website-source/v2' or cfg.get('type') in ('website_v2','generic_web')):
             import v2_source
             return v2_source.V2Source(cfg,os.path.splitext(os.path.basename(path))[0]),False
@@ -544,6 +553,8 @@ def _batch_search_deadline(paths,key,http,conc,budget,live=None):
         # 停在请求 = 搜索接口本身没回来。两者要做的事完全不同，必须分开记。
         tp={}
         tpSample={}
+        # 一个都起不来：立刻整批返回「线程起不来」，绝不串行硬跑 ——
+        # 串行会让一批源等到预算上限的几倍，前端只会看到超时。
         for i in range(n):
             r=results[i]
             if not isinstance(r,dict) or r.get('ok'):
@@ -703,7 +714,9 @@ def _batch_search_one(path,key,http):
         if headers:spider.http=headers
         _phase_mark(path,'search')
         data=_invoke_adapt(getattr(spider,'searchContent'),[key,False,'1'])
+            # str 返回值先试 JSON 解析。
         data=_coerce_dict(data)
+            # 确保 list 字段一定是 list。
         if 'list' in data and not isinstance(data['list'],list):
             data['list']=_normalize_list(data.get('list'))
         out={'ok':True,'data':data}
@@ -714,6 +727,723 @@ def _batch_search_one(path,key,http):
     out['_ms']=int((time.time()-t0)*1000)
     out['_load']=int((max(t0,t_load)-t0)*1000)
     return out
+
+# PikPak TS 缓存换封装：PikPak 转码/原画实际是 MPEG-TS（hevc/h264+aac），
+# AVPlayer 本地文件与 HEVC-TS HLS 都播不了，remux 成 MP4 后播放。
+import struct as _struct_mod
+struct = _struct_mod
+
+def _box(typ, payload):
+    return struct.pack(">I", len(payload) + 8) + typ + payload
+
+def _fullbox(typ, version, flags, payload):
+    return _box(typ, bytes([version]) + flags.to_bytes(3, "big") + payload)
+
+class _SampleStore(object):
+    def __init__(self, tmp_path):
+        self.fh = open(tmp_path, "w+b")
+        self.pos = 0
+
+    def add(self, data):
+        self.fh.seek(self.pos)
+        self.fh.write(data)
+        ref = (self.pos, len(data))
+        self.pos += len(data)
+        return ref
+
+    def close(self):
+        self.fh.close()
+
+def _avc_dimensions(sps):
+    # 最小 SPS 解析取宽高（Exp-Golomb），失败返回 0,0
+    try:
+        rbsp = bytearray()
+        i = 0
+        while i < len(sps):
+            if i + 2 < len(sps) and sps[i] == 0 and sps[i + 1] == 0 and sps[i + 2] == 3:
+                rbsp += b"\x00\x00"
+                i += 3
+            else:
+                rbsp.append(sps[i])
+                i += 1
+        bits = [0]
+
+        def u(n):
+            v = 0
+            for _ in range(n):
+                byte = rbsp[bits[0] // 8]
+                v = (v << 1) | ((byte >> (7 - bits[0] % 8)) & 1)
+                bits[0] += 1
+            return v
+
+        def ue():
+            zeros = 0
+            while u(1) == 0:
+                zeros += 1
+            return (1 << zeros) - 1 + (u(zeros) if zeros else 0)
+
+        def se():
+            v = ue()
+            return (v + 1) // 2 if v % 2 else -(v // 2)
+
+        u(8)  # forbidden+nal type
+        profile = u(8); u(8); u(8)
+        ue()  # sps id
+        if profile in (100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135):
+            chroma = ue()
+            if chroma == 3:
+                u(1)
+            ue(); ue(); u(1)
+            if u(1):
+                scaling = 8 if chroma != 3 else 12
+                for idx in range(scaling):
+                    if u(1):
+                        size = 16 if idx < 6 else 64
+                        last = nxt = 8
+                        for _ in range(size):
+                            if nxt:
+                                nxt = (last + se() + 256) % 256
+                            last = nxt if nxt else last
+        ue()  # log2_max_frame_num
+        poc = ue()
+        if poc == 0:
+            ue()
+        elif poc == 1:
+            u(1); se(); se(); n = ue()
+            for _ in range(n):
+                se()
+        ue()  # max_num_ref_frames
+        u(1)  # gaps
+        width_mbs = ue() + 1
+        height_map = ue() + 1
+        frame_mbs_only = u(1)
+        if not frame_mbs_only:
+            u(1)
+        u(1)  # direct_8x8
+        crop = [0, 0, 0, 0]
+        if u(1):
+            crop = [ue(), ue(), ue(), ue()]
+        width = width_mbs * 16 - (crop[0] + crop[1]) * 2
+        height = (2 - frame_mbs_only) * height_map * 16 - (crop[2] + crop[3]) * 2
+        return width, height
+    except Exception:
+        return 0, 0
+
+def _hevc_sps_info(sps):
+    # 返回 (width,height,chroma_format_idc)，失败 (0,0,1)
+    try:
+        rbsp = bytearray(); i = 2
+        while i < len(sps):
+            if i + 2 < len(sps) and sps[i] == 0 and sps[i+1] == 0 and sps[i+2] == 3:
+                rbsp += b"\x00\x00"; i += 3
+            else:
+                rbsp.append(sps[i]); i += 1
+        bits = [0]
+        def u(n):
+            v = 0
+            for _ in range(n):
+                v = (v << 1) | ((rbsp[bits[0]//8] >> (7 - bits[0]%8)) & 1); bits[0] += 1
+            return v
+        def ue():
+            z = 0
+            while u(1) == 0: z += 1
+            return (1 << z) - 1 + (u(z) if z else 0)
+        u(4); max_sub = u(3); u(1)
+        u(8); u(32); u(48); u(8)
+        prof_present = []; level_present = []
+        for _ in range(max_sub):
+            prof_present.append(u(1)); level_present.append(u(1))
+        if 0 < max_sub < 8: u(2 * (8 - max_sub))
+        for i in range(max_sub):
+            if prof_present[i]: u(8); u(32); u(48)
+            if level_present[i]: u(8)
+        ue()
+        chroma = ue()
+        separate = u(1) if chroma == 3 else 0
+        width = ue(); height = ue()
+        if u(1):
+            left = ue(); right = ue(); top = ue(); bottom = ue()
+            sub_w, sub_h = (2,2) if chroma == 1 else (2,1) if chroma == 2 else (1,1)
+            if chroma == 0 or separate: sub_w, sub_h = 1, 1
+            width -= (left + right) * sub_w; height -= (top + bottom) * sub_h
+        return width, height, chroma
+    except Exception:
+        return 0, 0, 1
+
+def _esds(asc):
+    def desc(tag, payload):
+        return bytes([tag, len(payload)]) + payload
+    dec_config = desc(0x04, bytes([0x40, 0x15]) + b"\x00\x00\x00" +
+                      struct.pack(">I", 128000) + struct.pack(">I", 128000) +
+                      desc(0x05, asc))
+    sl = desc(0x06, b"\x02")
+    return _fullbox(b"esds", 0, 0, desc(0x03, struct.pack(">H", 1) + b"\x00" + dec_config + sl))
+
+def _mux_mp4(tracks, store, out_path):
+    """tracks: [{kind,codec,width,height,avcC,asc,channels,sampleRate,
+    samples:[(dts_ms,pts_ms,(off,len),keyframe)]}]，样本已在 store 临时文件。"""
+    # 样本时间戳统一 90kHz 刻度（TS 原始值）；共同基准扣除，保留音视频起始偏移。
+    # 旧版截断到毫秒 + 每轨各自扣基准：stts delta 抖动、A/V 起点错位，
+    # AVPlayer seek 时音画同步反复校正，表现为拖动卡顿。
+    for track in tracks:
+        track["samples"].sort(key=lambda s: s[0])
+    bases = [min(s[0] for s in t["samples"]) for t in tracks if t["samples"]]
+    base = min(bases) if bases else 0
+    for track in tracks:
+        track["samples"] = [(d - base, p - base, ref, k) for d, p, ref, k in track["samples"]]
+    duration_ms = 0
+    for track in tracks:
+        if track["samples"]:
+            duration_ms = max(duration_ms, int(round(track["samples"][-1][1] / 90.0)) + 40)
+    # seek 优化：样本按 1 秒窗口分 chunk，mdat 内音视频 chunk 按时间交错排布。
+    # 旧版每样本一个 chunk（co64 数万条）且按 demux 顺序落盘，拖动时
+    # AVPlayer 要在碎片化偏移表里跳读，表现为进度条卡顿。
+    layout = []  # (window, track_idx, chunk_samples)
+    for ti, track in enumerate(tracks):
+        chunks = []
+        for s in track["samples"]:
+            window = s[0] // 45000  # 0.5 秒窗口交错
+            if chunks and chunks[-1][0] == window:
+                chunks[-1][1].append(s)
+            else:
+                chunks.append((window, [s]))
+        track["chunks"] = chunks
+        for window, cs in chunks:
+            layout.append((window, ti, cs))
+    layout.sort(key=lambda x: (x[0], x[1]))
+    rel = 0
+    chunk_offsets = {}
+    for window, ti, cs in layout:
+        chunk_offsets[(ti, window)] = rel
+        rel += sum(s[2][1] for s in cs)
+    mdat_size = rel
+
+    def build_moov(mdat_start):
+        mvhd = _fullbox(b"mvhd", 0, 0,
+                        struct.pack(">IIII", 0, 0, 1000, duration_ms) +
+                        struct.pack(">I", 0x00010000) + struct.pack(">H", 0x0100) +
+                        b"\x00\x00" + b"\x00" * 8 +
+                        struct.pack(">9I", 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000) +
+                        b"\x00" * 24 + struct.pack(">I", len(tracks) + 1))
+        traks = b""
+        for ti, track in enumerate(tracks):
+            samples = track["samples"]
+            is_video = track["kind"] == "video"
+            timescale = 90000 if is_video else int(track.get("sampleRate") or 44100)
+            def ts(ticks):
+                return int(round(ticks * timescale / 90000.0))
+            track_dur = ts(samples[-1][0]) + (ts(samples[-1][0] - samples[-2][0]) if len(samples) > 1 else ts(40)) if samples else 0
+            width = int(track.get("width") or 0)
+            height = int(track.get("height") or 0)
+            tkhd = _fullbox(b"tkhd", 0, 7,
+                            struct.pack(">II", 0, 0) + struct.pack(">I", ti + 1) +
+                            struct.pack(">I", 0) + struct.pack(">I", duration_ms) +
+                            b"\x00" * 8 + struct.pack(">hhhh", 0, 0, 0x0100 if not is_video else 0, 0) +
+                            struct.pack(">9I", 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000) +
+                            struct.pack(">II", width << 16, height << 16))
+            mdhd = _fullbox(b"mdhd", 0, 0,
+                            struct.pack(">IIII", 0, 0, timescale, track_dur) +
+                            struct.pack(">HH", 0x55C4, 0))
+            hdlr = _fullbox(b"hdlr", 0, 0,
+                            struct.pack(">I", 0) + (b"vide" if is_video else b"soun") +
+                            b"\x00" * 12 + (b"VideoHandler\x00" if is_video else b"SoundHandler\x00"))
+            if is_video:
+                media_header = _fullbox(b"vmhd", 0, 1, struct.pack(">HHHH", 0, 0, 0, 0))
+                cfg = track.get("hvcC") or track.get("avcC") or b""
+                entry = (b"\x00" * 6 + struct.pack(">H", 1) + b"\x00" * 16 +
+                         struct.pack(">HH", width, height) +
+                         struct.pack(">II", 0x00480000, 0x00480000) +
+                         struct.pack(">I", 0) + struct.pack(">H", 1) +
+                         b"\x00" * 32 + struct.pack(">Hh", 0x18, -1) +
+                         _box(b"hvcC" if track.get("hvcC") else b"avcC", cfg))
+                stsd = _fullbox(b"stsd", 0, 0, struct.pack(">I", 1) +
+                                _box(b"hvc1" if track.get("hvcC") else b"avc1", entry))
+            else:
+                media_header = _fullbox(b"smhd", 0, 0, struct.pack(">HH", 0, 0))
+                entry = (b"\x00" * 6 + struct.pack(">H", 1) + b"\x00" * 8 +
+                         struct.pack(">HH", int(track.get("channels") or 2), 16) +
+                         b"\x00\x00\x00\x00" +
+                         struct.pack(">I", int(track.get("sampleRate") or 44100) << 16) +
+                         _esds(track.get("asc") or b"\x12\x10"))
+                stsd = _fullbox(b"stsd", 0, 0, struct.pack(">I", 1) + _box(b"mp4a", entry))
+            # stts / ctts
+            stts_entries = []
+            for i, s in enumerate(samples):
+                if i + 1 < len(samples):
+                    delta = max(1, ts(samples[i + 1][0]) - ts(s[0]))
+                    if not is_video and abs(delta - 1024) <= 64:
+                        delta = 1024  # AAC 每帧恒 1024 采样，消除刻度换算抖动
+                else:
+                    delta = stts_entries[-1][1] if stts_entries else ts(3600)
+                if stts_entries and stts_entries[-1][1] == delta:
+                    stts_entries[-1][0] += 1
+                else:
+                    stts_entries.append([1, delta])
+            stts = _fullbox(b"stts", 0, 0, struct.pack(">I", len(stts_entries)) +
+                            b"".join(struct.pack(">II", c, d) for c, d in stts_entries))
+            ctts = b""
+            offsets = [max(0, ts(s[1]) - ts(s[0])) for s in samples]
+            if any(offsets):
+                entries = []
+                for off in offsets:
+                    if entries and entries[-1][1] == off:
+                        entries[-1][0] += 1
+                    else:
+                        entries.append([1, off])
+                ctts = _fullbox(b"ctts", 0, 0, struct.pack(">I", len(entries)) +
+                                b"".join(struct.pack(">II", c, o) for c, o in entries))
+            stss = b""
+            if is_video:
+                keys = [i + 1 for i, s in enumerate(samples) if s[3]]
+                if keys and len(keys) < len(samples):
+                    stss = _fullbox(b"stss", 0, 0, struct.pack(">I", len(keys)) +
+                                    b"".join(struct.pack(">I", k) for k in keys))
+            chunks = track.get("chunks") or [(0, samples)]
+            stsc_entries = []
+            for ci, (window, cs) in enumerate(chunks):
+                if stsc_entries and stsc_entries[-1][1] == len(cs):
+                    continue
+                stsc_entries.append([ci + 1, len(cs)])
+            stsc = _fullbox(b"stsc", 0, 0, struct.pack(">I", len(stsc_entries)) +
+                            b"".join(struct.pack(">III", c, n, 1) for c, n in stsc_entries))
+            stsz = _fullbox(b"stsz", 0, 0, struct.pack(">II", 0, len(samples)) +
+                            b"".join(struct.pack(">I", s[2][1]) for s in samples))
+            stco = _fullbox(b"co64", 0, 0, struct.pack(">I", len(chunks)) +
+                            b"".join(struct.pack(">Q", mdat_start + chunk_offsets[(ti, w)])
+                                     for w, cs in chunks))
+            dinf = _box(b"dinf", _box(b"dref", struct.pack(">I", 0) + struct.pack(">I", 1) +
+                                      _fullbox(b"url ", 0, 1, b"")))
+            stbl = _box(b"stbl", stsd + stts + ctts + stss + stsc + stsz + stco)
+            minf = _box(b"minf", media_header + dinf + stbl)
+            mdia = _box(b"mdia", mdhd + hdlr + minf)
+            edts = b""
+            if samples:
+                cto0 = max(0, ts(samples[0][1]) - ts(samples[0][0]))
+                if cto0:
+                    elst = _fullbox(b"elst", 0, 0, struct.pack(">I", 1) +
+                                    struct.pack(">I i h h", duration_ms, cto0, 1, 0))
+                    edts = _box(b"edts", elst)
+            traks += _box(b"trak", tkhd + edts + mdia)
+        return _box(b"moov", mvhd + traks)
+
+    brand = b"hvc1" if any(t.get("hvcC") for t in tracks) else b"avc1"
+    ftyp = _box(b"ftyp", b"isom" + struct.pack(">I", 0x200) + b"isomiso2" + brand + b"mp41")
+    moov = build_moov(0)
+    mdat_header = 16  # 64 位 size
+    mdat_start = len(ftyp) + len(moov) + mdat_header
+    moov = build_moov(mdat_start)
+    with open(out_path, "wb") as out:
+        out.write(ftyp)
+        out.write(moov)
+        out.write(struct.pack(">I", 1) + b"mdat" + struct.pack(">Q", mdat_size + mdat_header))
+        for window, ti, cs in layout:
+            for s in cs:
+                store.fh.seek(s[2][0])
+                remaining = s[2][1]
+                while remaining > 0:
+                    data = store.fh.read(min(1024 * 1024, remaining))
+                    if not data:
+                        break
+                    out.write(data)
+                    remaining -= len(data)
+    return os.path.getsize(out_path)
+
+def _annexb_to_avcc(data):
+    """Annex-B -> AVCC 长度前缀，顺带抽 SPS/PPS。返回 (avcc_data, sps, pps, keyframe)"""
+    nals = []
+    i = 0
+    starts = []
+    while i + 3 <= len(data):
+        if data[i:i + 3] == b"\x00\x00\x01":
+            starts.append((i, 3))
+            i += 3
+        elif i + 4 <= len(data) and data[i:i + 4] == b"\x00\x00\x00\x01":
+            starts.append((i, 4))
+            i += 4
+        else:
+            i += 1
+    sps = pps = None
+    keyframe = False
+    for idx, (pos, sc_len) in enumerate(starts):
+        end = starts[idx + 1][0] if idx + 1 < len(starts) else len(data)
+        nal = data[pos + sc_len:end]
+        if not nal:
+            continue
+        nal_type = nal[0] & 0x1F
+        if nal_type == 7:
+            sps = nal
+        elif nal_type == 8:
+            pps = nal
+        elif nal_type == 5:
+            keyframe = True
+        if nal_type in (6, 7, 8, 9):  # SEI/SPS/PPS/AUD 不进样本
+            continue
+        nals.append(nal)
+    out = b"".join(struct.pack(">I", len(n)) + n for n in nals)
+    return out, sps, pps, keyframe
+
+def _make_avcc(sps, pps):
+    return (bytes([1, sps[1], sps[2], sps[3], 0xFF, 0xE1]) +
+            struct.pack(">H", len(sps)) + sps +
+            bytes([1]) + struct.pack(">H", len(pps)) + pps)
+
+def _demux_ts(path, store):
+    pmt_pid = None
+    streams = {}  # pid -> {kind,codec,buffer,pts,dts}
+    tracks = {}
+    with open(path, "rb") as fh:
+        data = fh.read()
+    def flush(pid):
+        st = streams.get(pid)
+        if not st or not st["buffer"]:
+            return
+        payload = bytes(st["buffer"])
+        st["buffer"] = bytearray()
+        track = tracks.setdefault(pid, {"kind": st["kind"], "codec": st["codec"], "samples": []})
+        if st["codec"] == "h264":
+            avcc, sps, pps, key = _annexb_to_avcc(payload)
+            if sps and pps and not track.get("avcC"):
+                track["avcC"] = _make_avcc(sps, pps)
+                track["width"], track["height"] = _avc_dimensions(sps)
+            if avcc:
+                track["samples"].append((st["dts"], st["pts"], store.add(avcc), key))
+        elif st["codec"] == "hevc":
+            data, vps, sps, pps, key = _annexb_hevc(payload)
+            if vps and sps and pps and not track.get("hvcC"):
+                track["hvcC"] = _make_hvcc(vps, sps, pps)
+                track["width"], track["height"], track["chroma"] = _hevc_sps_info(sps)
+            if data:
+                track["samples"].append((st["dts"], st["pts"], store.add(data), key))
+        elif st["codec"] == "aac":
+            # ADTS 帧逐个拆
+            pos = 0
+            pts = st["pts"]
+            while pos + 7 <= len(payload):
+                if payload[pos] != 0xFF or (payload[pos + 1] & 0xF0) != 0xF0:
+                    pos += 1
+                    continue
+                frame_len = ((payload[pos + 3] & 0x03) << 11) | (payload[pos + 4] << 3) | (payload[pos + 5] >> 5)
+                if frame_len < 7 or pos + frame_len > len(payload):
+                    break
+                profile = (payload[pos + 2] >> 6) + 1
+                sr_index = (payload[pos + 2] >> 2) & 0x0F
+                channels = ((payload[pos + 2] & 0x01) << 2) | (payload[pos + 3] >> 6)
+                rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
+                         16000, 12000, 11025, 8000, 7350]
+                if not track.get("asc"):
+                    asc_bits = (profile << 11) | (sr_index << 7) | (channels << 3)
+                    track["asc"] = struct.pack(">H", asc_bits)
+                    track["sampleRate"] = rates[sr_index] if sr_index < len(rates) else 44100
+                    track["channels"] = channels or 2
+                header_len = 7 if (payload[pos + 1] & 0x01) else 9
+                frame = payload[pos + header_len:pos + frame_len]
+                # AAC 每帧 1024 采样，换算成 90kHz 刻度累加（旧版毫秒截断累积漂移）
+                dur_ticks = int(round(1024 * 90000 / (track.get("sampleRate") or 44100)))
+                track["samples"].append((pts, pts, store.add(frame), True))
+                pts += dur_ticks
+                pos += frame_len
+    for off in range(0, len(data) - 187, 188):
+        pkt = data[off:off + 188]
+        if pkt[0] != 0x47:
+            continue
+        pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
+        pusi = bool(pkt[1] & 0x40)
+        adapt = (pkt[3] >> 4) & 0x3
+        pos = 4
+        if adapt in (2, 3):
+            pos += 1 + pkt[4]
+        if adapt == 2 or pos >= 188:
+            continue
+        payload = pkt[pos:]
+        if pid == 0 and pusi and payload:
+            pointer = payload[0]
+            table = payload[1 + pointer:]
+            if len(table) >= 12 and table[0] == 0x00:
+                section_len = ((table[1] & 0x0F) << 8) | table[2]
+                p = 8
+                while p + 4 <= min(len(table), 3 + section_len - 4):
+                    prog = (table[p] << 8) | table[p + 1]
+                    if prog:
+                        pmt_pid = ((table[p + 2] & 0x1F) << 8) | table[p + 3]
+                    p += 4
+            continue
+        if pmt_pid is not None and pid == pmt_pid and pusi and payload:
+            pointer = payload[0]
+            table = payload[1 + pointer:]
+            if len(table) >= 12 and table[0] == 0x02:
+                section_len = ((table[1] & 0x0F) << 8) | table[2]
+                prog_info_len = ((table[10] & 0x0F) << 8) | table[11]
+                p = 12 + prog_info_len
+                end = min(len(table), 3 + section_len - 4)
+                type_map = {0x1B: ("video", "h264"), 0x24: ("video", "hevc"), 0x0F: ("audio", "aac"), 0x11: ("audio", "aac")}
+                while p + 5 <= end:
+                    stype = table[p]
+                    epid = ((table[p + 1] & 0x1F) << 8) | table[p + 2]
+                    es_info_len = ((table[p + 3] & 0x0F) << 8) | table[p + 4]
+                    if stype in type_map and epid not in streams:
+                        kind, codec = type_map[stype]
+                        streams[epid] = {"kind": kind, "codec": codec,
+                                         "buffer": bytearray(), "pts": 0, "dts": 0}
+                    p += 5 + es_info_len
+            continue
+        st = streams.get(pid)
+        if not st:
+            continue
+        if pusi:
+            flush(pid)
+            # PES 头
+            if payload[:3] == b"\x00\x00\x01" and len(payload) >= 14:
+                flags = payload[7]
+                header_len = payload[8]
+                pts = dts = None
+                def parse_ts(b):
+                    return (((b[0] >> 1) & 0x07) << 30) | (b[1] << 22) | \
+                           (((b[2] >> 1) & 0x7F) << 15) | (b[3] << 7) | ((b[4] >> 1) & 0x7F)
+                if flags & 0x80 and len(payload) >= 14:
+                    pts = parse_ts(payload[9:14])  # 保留 90kHz 原始刻度，不截断到毫秒
+                    dts = pts
+                if flags & 0x40 and len(payload) >= 19:
+                    dts = parse_ts(payload[14:19])
+                st["pts"] = pts if pts is not None else st["pts"]
+                st["dts"] = dts if dts is not None else st["pts"]
+                st["buffer"] = bytearray(payload[9 + header_len:])
+            else:
+                st["buffer"] = bytearray(payload)
+        else:
+            st["buffer"] += payload
+    for pid in list(streams):
+        flush(pid)
+    return [t for t in tracks.values() if t["samples"]]
+
+def _annexb_hevc(data):
+    nals = []
+    starts = []
+    i = 0
+    while i + 3 <= len(data):
+        if data[i:i + 3] == b"\x00\x00\x01":
+            starts.append((i, 3)); i += 3
+        elif i + 4 <= len(data) and data[i:i + 4] == b"\x00\x00\x00\x01":
+            starts.append((i, 4)); i += 4
+        else:
+            i += 1
+    vps = sps = pps = None
+    keyframe = False
+    for idx, (pos, sc_len) in enumerate(starts):
+        end = starts[idx + 1][0] if idx + 1 < len(starts) else len(data)
+        nal = data[pos + sc_len:end]
+        if len(nal) < 2:
+            continue
+        nal_type = (nal[0] >> 1) & 0x3F
+        if nal_type == 32:
+            vps = nal
+        elif nal_type == 33:
+            sps = nal
+        elif nal_type == 34:
+            pps = nal
+        elif nal_type in (19, 20, 21):
+            keyframe = True
+        if nal_type in (32, 33, 34, 35, 39, 40):
+            continue
+        nals.append(nal)
+    out = b"".join(struct.pack(">I", len(n)) + n for n in nals)
+    return out, vps, sps, pps, keyframe
+
+
+def _make_hvcc(vps, sps, pps):
+    # profile_tier_level 必须取 RBSP（去除 emulation prevention 00 00 03），
+    # 原始 NAL 直接截取会让 compatibility/constraint/level 全部错位。
+    rbsp = bytearray(); i = 2
+    while i < len(sps):
+        if i + 2 < len(sps) and sps[i] == 0 and sps[i+1] == 0 and sps[i+2] == 3:
+            rbsp += b"\x00\x00"; i += 3
+        else:
+            rbsp.append(sps[i]); i += 1
+    ptl = bytes(rbsp[1:13]) if len(rbsp) >= 13 else b"\x01\x60\x00\x00\x00\x90\x00\x00\x00\x00\x00\x00"
+    head = bytes([1, ptl[0]]) + ptl[1:5] + ptl[5:11] + bytes([ptl[11]])
+    tail = struct.pack(">H", 0xF000) + bytes([0xFC, 0xFC | (_hevc_sps_info(sps)[2] & 3), 0xF8, 0xF8, 0, 0, 0x0F, 3])
+    arrays = b""
+    for nal_type, nal in ((32, vps), (33, sps), (34, pps)):
+        arrays += bytes([0x80 | nal_type]) + struct.pack(">H", 1) + struct.pack(">H", len(nal)) + nal
+    return head + tail + arrays
+
+
+def remux_ts_to_mp4(src_path, out_path):
+    tmp_path = out_path + ".samples.tmp"
+    store = _SampleStore(tmp_path)
+    try:
+        tracks = _demux_ts(src_path, store)
+        video = [t for t in tracks if t["kind"] == "video"]
+        if not video or not (video[0].get("avcC") or video[0].get("hvcC")):
+            return {"ok": False, "error": "TS 里没抽到可播视频轨"}
+        tracks.sort(key=lambda t: 0 if t["kind"] == "video" else 1)
+        size = _mux_mp4(tracks, store, out_path)
+        duration = 0
+        for t in tracks:
+            if t["samples"]:
+                duration = max(duration, t["samples"][-1][1] / 90000.0)
+        v = video[0]
+        audio = [t for t in tracks if t["kind"] == "audio"]
+        def track_dur(t):
+            return round((t["samples"][-1][1] - t["samples"][0][1]) / 90000.0, 1) if t["samples"] else 0
+        return {"ok": True, "size": size, "duration": duration,
+                "codecs": [t["codec"] for t in tracks],
+                "width": int(v.get("width") or 0), "height": int(v.get("height") or 0),
+                "videoFrames": len(v["samples"]), "videoDuration": track_dur(v),
+                "audioDuration": track_dur(audio[0]) if audio else 0}
+    except Exception as exc:
+        return {"ok": False, "error": "TS 换封装失败：%s" % str(exc)[:160]}
+    finally:
+        store.close()
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+
+def _parse_mp4_tracks(path):
+    data = open(path, "rb").read()
+    def boxes(buf, start, end):
+        pos = start
+        while pos + 8 <= end:
+            size = struct.unpack(">I", buf[pos:pos+4])[0]
+            typ = buf[pos+4:pos+8]
+            header = 8
+            if size == 1:
+                size = struct.unpack(">Q", buf[pos+8:pos+16])[0]; header = 16
+            elif size == 0:
+                size = end - pos
+            if size < header or pos + size > end:
+                break
+            yield typ, pos + header, pos + size
+            pos += size
+    def find(buf, start, end, typ):
+        for t, a, b in boxes(buf, start, end):
+            if t == typ:
+                return a, b
+        return None
+    moov = find(data, 0, len(data), b"moov")
+    if not moov:
+        raise ValueError("无 moov")
+    tracks = []
+    for typ, a, b in boxes(data, moov[0], moov[1]):
+        if typ != b"trak":
+            continue
+        mdia = find(data, a, b, b"mdia")
+        if not mdia:
+            continue
+        mdhd = find(data, mdia[0], mdia[1], b"mdhd")
+        timescale = struct.unpack(">I", data[mdhd[0]+12:mdhd[0]+16])[0] if mdhd else 1000
+        hdlr = find(data, mdia[0], mdia[1], b"hdlr")
+        handler = data[hdlr[0]+8:hdlr[0]+12] if hdlr else b""
+        minf = find(data, mdia[0], mdia[1], b"minf")
+        stbl = find(data, minf[0], minf[1], b"stbl") if minf else None
+        if not stbl:
+            continue
+        def entries(name, fmt):
+            box = find(data, stbl[0], stbl[1], name)
+            if not box:
+                return []
+            count = struct.unpack(">I", data[box[0]+4:box[0]+8])[0]
+            width = struct.calcsize(fmt)
+            return [struct.unpack(fmt, data[box[0]+8+i*width:box[0]+8+(i+1)*width])
+                    for i in range(count)]
+        stts = entries(b"stts", ">II")
+        ctts = entries(b"ctts", ">II")
+        stsc = entries(b"stsc", ">III")
+        stss = [e[0] for e in entries(b"stss", ">I")]
+        stsz_box = find(data, stbl[0], stbl[1], b"stsz")
+        sizes = []
+        if stsz_box:
+            count = struct.unpack(">I", data[stsz_box[0]+8:stsz_box[0]+12])[0]
+            sizes = [struct.unpack(">I", data[stsz_box[0]+12+i*4:stsz_box[0]+16+i*4])[0]
+                     for i in range(count)]
+        offsets = [e[0] for e in entries(b"stco", ">I")] or [e[0] for e in entries(b"co64", ">Q")]
+        # 展开每样本文件偏移
+        sample_offsets = []
+        idx = 0
+        for ci, chunk_off in enumerate(offsets):
+            per = 1
+            for first, n, _desc in stsc:
+                if first <= ci + 1:
+                    per = n
+            pos = chunk_off
+            for _ in range(per):
+                if idx >= len(sizes):
+                    break
+                sample_offsets.append(pos)
+                pos += sizes[idx]
+                idx += 1
+        dts_list, t = [], 0
+        for count, delta in stts:
+            for _ in range(count):
+                dts_list.append(t); t += delta
+        cto_list = []
+        for count, off in ctts:
+            cto_list.extend([off] * count)
+        def ticks(v):
+            return int(round(v * 90000.0 / timescale)) if timescale else v
+        samples = []
+        for i in range(min(len(sizes), len(sample_offsets), len(dts_list))):
+            dts = ticks(dts_list[i])
+            pts = dts + (ticks(cto_list[i]) if i < len(cto_list) else 0)
+            key = (i + 1 in stss) if stss else True
+            samples.append((dts, pts, (sample_offsets[i], sizes[i]), key))
+        # stsd 配置
+        stsd = find(data, stbl[0], stbl[1], b"stsd")
+        track = {"kind": "video" if handler == b"vide" else "audio",
+                 "codec": "", "samples": samples, "width": 0, "height": 0}
+        if stsd:
+            entry_start = stsd[0] + 8
+            entry_type = data[entry_start+4:entry_start+8]
+            entry_size = struct.unpack(">I", data[entry_start:entry_start+4])[0]
+            entry = data[entry_start:entry_start+entry_size]
+            if track["kind"] == "video":
+                track["width"] = struct.unpack(">H", entry[32:34])[0]
+                track["height"] = struct.unpack(">H", entry[34:36])[0]
+                for cfg_name, key in ((b"avcC", "avcC"), (b"hvcC", "hvcC")):
+                    at = entry.find(cfg_name)
+                    if at >= 0:
+                        cfg_size = struct.unpack(">I", entry[at-4:at])[0]
+                        track[key] = entry[at+4:at-4+cfg_size]
+                        track["codec"] = "h264" if key == "avcC" else "hevc"
+            else:
+                track["codec"] = "aac"
+                track["channels"] = struct.unpack(">H", entry[24:26])[0] or 2
+                track["sampleRate"] = struct.unpack(">I", entry[32:36])[0] >> 16 or 44100
+                at = entry.find(b"\x05")
+                # esds 内 AudioSpecificConfig：找 0x05 描述符
+                esds_at = entry.find(b"esds")
+                if esds_at >= 0:
+                    seg = entry[esds_at+4:]
+                    for j in range(len(seg) - 2):
+                        if seg[j] == 0x05 and seg[j+1] >= 2:
+                            track["asc"] = seg[j+2:j+2+seg[j+1]]
+                            break
+        tracks.append(track)
+    return [t for t in tracks if t["samples"]]
+
+def repair_mp4_seek(path):
+    """已缓存 remux 文件重排 chunk 布局（moov 前置保持），原地替换。"""
+    try:
+        tracks = _parse_mp4_tracks(path)
+        if not tracks:
+            return {"ok": False, "error": "无可修复轨道"}
+        class Store(object):
+            pass
+        store = Store()
+        store.fh = open(path, "rb")
+        store.pos = sum(s[2][1] for t in tracks for s in t["samples"])
+        out = path + ".seekfix.mp4"
+        try:
+            size = _mux_mp4(tracks, store, out)
+        finally:
+            store.fh.close()
+        os.replace(out, path)
+        return {"ok": True, "size": size}
+    except Exception as exc:
+        return {"ok": False, "error": "seek 修复失败：%s" % str(exc)[:160]}
+
 
 def main():
     global _REQ_NONCE
@@ -764,6 +1494,104 @@ def main():
             with open(dst,'wb') as f:
                 f.write(raw)
             result={'ok':True,'data':{'size':len(raw)},'logs':'','reused':False}
+            print('VH_RESULT='+_dump(result))
+            return
+        if req.get('operation')=='remuxTsCache':
+            p=os.path.realpath(str(req['args'][0]))
+            if not _src_allowed(p):
+                raise ValueError('路径不合法')
+            out=p+'.remux.mp4'
+            r=remux_ts_to_mp4(p,out)
+            if r.get('ok'):
+                r['path']=out
+            result={'ok':True,'data':r,'logs':'','reused':False}
+            print('VH_RESULT='+_dump(result))
+            return
+        if req.get('operation')=='repairMp4Seek':
+            p=os.path.realpath(str(req['args'][0]))
+            if not _src_allowed(p):
+                raise ValueError('路径不合法')
+            r=repair_mp4_seek(p)
+            result={'ok':True,'data':r,'logs':'','reused':False}
+            print('VH_RESULT='+_dump(result))
+            return
+        # PikPak 缓存校验：大小、文件头、moov 时长与轨道编码（路径限 allowDirs）。
+        # PikPak 缓存文件校验（短调用）：stat 实际大小 + MP4 顶层盒子走查找 moov，
+        # 返回文件头 64 字节 hex 供前端做容器魔数探针。路径必须落在 allowDirs 内。
+        if req.get('operation')=='verifyCacheFile':
+            p=os.path.realpath(str(req['args'][0]))
+            if not _src_allowed(p):
+                raise ValueError('路径不合法')
+            size=os.path.getsize(p) if os.path.isfile(p) else 0
+            head=b''; has_moov=False; has_ftyp=False; duration=0; tracks=[]; boxes=[0]
+            def _dur(b):
+                if len(b)<20:
+                    return 0
+                v=b[0]; ts_at=20 if v==1 else 12; dur_at=24 if v==1 else 16
+                if len(b)<dur_at+4:
+                    return 0
+                ts=int.from_bytes(b[ts_at:ts_at+4],'big')
+                if ts<=0:
+                    return 0
+                dur=int.from_bytes(b[dur_at:dur_at+4],'big')
+                if v==1:
+                    if len(b)<32:
+                        return 0
+                    dur=dur*4294967296+int.from_bytes(b[28:32],'big')
+                return dur/ts
+            if size>0:
+                with open(p,'rb') as fh:
+                    head=fh.read(64)
+                    def _walk(start,end,depth,track):
+                        nonlocal has_moov,has_ftyp,duration
+                        off=start
+                        while off+8<=end and boxes[0]<1024 and depth<=8:
+                            boxes[0]+=1
+                            fh.seek(off); hdr=fh.read(16)
+                            if len(hdr)<8:
+                                return
+                            box_size=int.from_bytes(hdr[0:4],'big'); box_type=hdr[4:8]; head_len=8
+                            if box_size==1:
+                                if len(hdr)<16 or int.from_bytes(hdr[8:12],'big')>0:
+                                    return
+                                box_size=int.from_bytes(hdr[12:16],'big'); head_len=16
+                            elif box_size==0:
+                                box_size=end-off
+                            if box_size<head_len or off+box_size>end+8:
+                                return
+                            body=off+head_len; box_end=min(end,off+box_size)
+                            if box_type in (b'ftyp',b'styp'):
+                                has_ftyp=True
+                            if box_type in (b'moov',b'moof'):
+                                has_moov=True
+                            if box_type in (b'mvhd',b'mdhd'):
+                                fh.seek(body); val=_dur(fh.read(32))
+                                if box_type==b'mvhd':
+                                    duration=val
+                                elif track is not None:
+                                    track['duration']=val
+                            elif box_type==b'hdlr' and track is not None:
+                                fh.seek(body); b=fh.read(12)
+                                if len(b)>=12:
+                                    track['handler']=b[8:12].decode('latin1')
+                            elif box_type==b'stsd' and track is not None:
+                                fh.seek(body); b=fh.read(16)
+                                if len(b)>=16 and int.from_bytes(b[4:8],'big')>0:
+                                    track['codec']=b[12:16].decode('latin1')
+                            if box_type in (b'moov',b'trak',b'mdia',b'minf',b'stbl',b'edts',b'dinf',b'udta',b'meta'):
+                                child=track
+                                if box_type==b'trak':
+                                    child={'handler':'','codec':'','duration':0}; tracks.append(child)
+                                _walk(body+(4 if box_type==b'meta' else 0),box_end,depth+1,child)
+                            off+=box_size
+                    _walk(0,size,0,None)
+            if not duration and tracks:
+                duration=max((t.get('duration') or 0) for t in tracks)
+            codecs=[t['codec'] for t in tracks if t.get('codec')]
+            is_ts=len(head)>=1 and head[0]==0x47
+            result={'ok':True,'data':{'size':size,'headHex':head.hex(),'hasMoov':has_moov,
+                'hasFtyp':has_ftyp,'duration':duration,'codecs':codecs,'tracks':tracks,
+                'container':'ts' if is_ts else ''},'logs':'','reused':False}
             print('VH_RESULT='+_dump(result))
             return
         # 源文件自检：确认每个源「读得到」。覆盖安装后源可能搬家或权限变化，

@@ -1,6 +1,6 @@
 // 源站链接提取纯层的离线校验：直接跑 extract.ts（Node 22 strip-types），不依赖 iOS。
 // 用法：node tests/check_extract.mjs
-import {extractSourceSite, cleanSiteUrl, siteHost} from '../extract.ts'
+import {extractSourceSite, cleanSiteUrl, siteHost} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {

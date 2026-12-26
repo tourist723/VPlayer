@@ -1,7 +1,7 @@
 // 旧名迁移离线校验：目录搬移计划（migrate.ts 纯层）四种情形 + Storage 键搬移计划。
 // 用法：node tests/check_migrate.mjs
 import { NEW_APP_DIR, LEGACY_APP_DIRS, LEGACY_STORAGE_KEYS,
-         planDirMigration, summarizeMigration, planStorageKeyMigration } from '../migrate.ts'
+         planDirMigration, summarizeMigration, planStorageKeyMigration } from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {

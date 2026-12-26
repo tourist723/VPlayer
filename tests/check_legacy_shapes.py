@@ -119,9 +119,10 @@ def _cms_rules_via_node():
     cms = os.path.join(ROOT, 'cms.ts')
     tmp = tempfile.mkdtemp()
     try:
-        shutil.copy(cms, os.path.join(tmp, 'cms_test.mjs'))
+        # cms.ts 已合并 CMS 运行器（含 TS 类型标注），须以 .ts 扩展名让 Node strip-types 解析
+        shutil.copy(cms, os.path.join(tmp, 'cms_test.ts'))
         js = r"""
-import { legacyToRule, isLegacySource } from './cms_test.mjs'
+import { legacyToRule, isLegacySource } from './cms_test.ts'
 const searchEntry = %s
 const detailEntry = %s
 const out = {

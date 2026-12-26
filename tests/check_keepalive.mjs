@@ -1,6 +1,6 @@
 // 后台保活决策纯层的离线校验：直接跑 keepalive.ts（Node 22 strip-types），不依赖 iOS。
 // 用法：node tests/check_keepalive.mjs
-import {normKeeperSetting, planKeeper, fallbackKeeper, BK_DENY_COOLDOWN_MS, bkDeniedUntil, isBkDenied, shouldTouchBk, shouldRestartPip, pipRestartDelayMs, keeperStatusText, nextInlineLevel, inlineFrame, isUserClose} from '../keepalive.ts'
+import {normKeeperSetting, planKeeper, fallbackKeeper, BK_DENY_COOLDOWN_MS, bkDeniedUntil, isBkDenied, shouldTouchBk, shouldRestartPip, pipRestartDelayMs, keeperStatusText, nextInlineLevel, inlineFrame, isUserClose} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {

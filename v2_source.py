@@ -1413,6 +1413,7 @@ class V2Source:
     def playerContent(self, flag, id, vipFlags=None):
         if not id:
             return {'parse': 0, 'url': ''}
+        # 老站源选集 href 多数就是可播地址（m3u8/mp4），直接交给播放器。
         if self.isVideoFormat(id):
             return {'parse': 0, 'url': _js_unescape(id)}
         url = id

@@ -1,11 +1,8 @@
 // CMS 前端运行器离线校验：注入假 fetch，不联网。
 // 用法：node tests/check_cmsrun.mjs
-// 宿主按无扩展名解析相对导入；Node 需要扩展名，测试时临时改写一份再导入。
-import {readFileSync, writeFileSync} from 'node:fs'
-const src = readFileSync(new URL('../cmsrun.ts', import.meta.url), 'utf8').replace("from './cms'", "from './cms.ts'")
-writeFileSync(new URL('../.cmsrun_test_tmp.ts', import.meta.url), src)
-const {cmsMetaFromBody, cmsWithParams, cmsTplUrl, cmsNormCategories, cmsNormList,
-  cmsPageMeta, cmsApiMsg, cmsRequest, isCmsFallback} = await import('../.cmsrun_test_tmp.ts')
+// 运行器已合并进 cms.ts（2026-12-26 减少文件数），直接导入，不再需要临时改写文件。
+import {cmsMetaFromBody, cmsWithParams, cmsTplUrl, cmsNormCategories, cmsNormList,
+  cmsPageMeta, cmsApiMsg, cmsRequest, isCmsFallback} from '../cms.ts'
 
 const checks = []
 const check = (name, fn) => {

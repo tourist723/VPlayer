@@ -1,6 +1,6 @@
-// 直播源解析离线校验：直接跑 live.ts，不联网。
+// 直播源解析离线校验：直接跑 share.ts 内的直播解析层（原 live.ts 已合并），不联网。
 // 用法：node tests/check_live.mjs
-import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, livePlaylistRefs, liveGroups, liveChannelKey} from '../live.ts'
+import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, livePlaylistRefs, liveGroups, liveChannelKey} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {

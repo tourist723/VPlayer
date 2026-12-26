@@ -95,6 +95,15 @@ ALLOW_DOMAINS = [
     # 公开出口 IP 查询服务（只取 IP 做路线哈希，不上传任何用户数据）
     "api.ipify.org", "ifconfig.me", "icanhazip.com",
     "w3.org", "schemas.android.com", "schemas.apple.com", "schemas.microsoft.com",
+    # PikPak 分享解析的公开服务域名（功能区协议端点，非用户分享链接）
+    "mypikpak.com", "mypikpak.net",
+    # 音乐搜索的公开平台接口域名（只搜歌名/歌手，播放地址由用户导入的音源解析）
+    "music.163.com", "search.kuwo.cn", "img1.kuwo.cn", "c.y.qq.com",
+    "y.qq.com", "y.gtimg.cn", "songsearch.kugou.com", "www.kugou.com",
+    "jadeite.migu.cn", "music.migu.cn", "app.c.nf.migu.cn", "d.musicapp.migu.cn", "antiserver.kuwo.cn",
+    "hotword.kuwo.cn", "lyrics.kugou.com",
+    "wapi.kuwo.cn", "kbangserver.kuwo.cn", "nplserver.kuwo.cn",
+    "mobilecdn.kugou.com", "qpic.y.qq.com",
 ]
 
 # 允许的「占位写法」：文档里说明规则的例子，不是可访问地址
@@ -130,6 +139,8 @@ ALLOW = [
     re.compile(r"(?:每批|每次|一块|一个块)\s*\d+\s*个源"),
     # shim 对外声明的 __version__ 要与真实库对齐，不是开发期版本号
     re.compile(r"__version__"),
+    # 当前正式发布版本号（定版后同步更新此行），不是开发期版本号
+    re.compile(r"1\.1\.0"),
 ]
 
 # 允许名单只对「路径 / 域名」类规则生效（凭据与用户名一律照报）

@@ -1,5 +1,5 @@
 // 源库分享包离线校验：导出→导入往返不丢源。夹具全用 example 域名。
-import {buildShareBundle, isShareBundle, shareBundleEntries, planShareFiles} from '../share.ts'
+import {buildShareBundle, isShareBundle, shareBundleEntries, planShareFiles, buildBackup, parseBackup, backupCounts, mergeSiteList, mergeLivePlaylists, mergePikpakFavs} from '../share.ts'
 import {expandCmsSources} from '../cms.ts'
 const checks=[]
 const check=(name,fn)=>{try{fn();checks.push([name,true,''])}catch(e){checks.push([name,false,e.message])}}
@@ -80,6 +80,43 @@ check('分享标记统一 vplayerShare，旧标记 videohubShare 仍可导入',(
  must(entries&&entries.length===1&&entries[0].ext==='py','旧标记分享包条目还原失败')
 })
 
+check('一键备份往返：源/源链接/直播/网盘收藏不丢且剥直链',()=>{
+ const b=buildBackup({sources:[{name:'甲源',ext:'py',body:'class Spider:\n    pass\n'}],
+  siteFavs:[{site:'https://a.example.com',name:'甲站'}],siteImported:[{site:'https://b.example.com',name:'乙站'}],
+  livePlaylists:[{name:'直播甲',source:'https://c.example.com/live.m3u',channels:[{name:'频道1',group:'央视',logo:'',lines:[{url:'https://c.example.com/1.m3u8',headers:{Cookie:'x'}}]}]}],
+  liveFavs:['央视|频道1'],
+  pikpakFavs:[{type:'share',title:'分享甲',shareId:'s1',parentId:'',passCode:'1234',url:'https://mypikpak.com/s/s1',web_content_link:'https://d.example.com/direct'}]},
+  '2026-01-01','1.0.5')
+ const back=parseBackup(JSON.parse(JSON.stringify(b)))
+ must(back&&back.sources.length===1&&back.sources[0].body.includes('class Spider'),'源文件丢失')
+ const c=backupCounts(back)
+ must(c.siteFavs===1&&c.siteImported===1&&c.live===1&&c.liveChannels===1&&c.pikpakFavs===1,'计数不对 '+JSON.stringify(c))
+ must(!JSON.stringify(back).includes('web_content_link')&&!JSON.stringify(back).includes('Cookie'),'直链/请求头不应进备份')
+ must(parseBackup({sources:[]})===null,'非备份不应误判')
+})
+check('还原合并去重：清单/直播/网盘收藏',()=>{
+ const sm=mergeSiteList([{site:'https://a.example.com',name:'甲'}],[{site:'https://a.example.com',name:'甲2'},{site:'https://b.example.com',name:'乙'}])
+ must(sm.added===1&&sm.list.length===2,'源链接合并应新增 1')
+ const lm=mergeLivePlaylists([{id:'x',name:'直播甲',source:'https://c.example.com/live.m3u',channels:[]}],
+  [{name:'直播甲',source:'https://c.example.com/live.m3u',channels:[{name:'频道1',group:'g',logo:'',lines:[{url:'https://c.example.com/1.m3u8'}]}]},
+   {name:'直播乙',source:'',channels:[]}],1000)
+ must(lm.updated===1&&lm.added===1&&lm.list[0].id==='x','直播合并应更新同源并新增')
+ const pm=mergePikpakFavs([{key:'share:s1/'}],[{key:'share:s1/'},{key:'video:s1/f1'}])
+ must(pm.added===1&&pm.list.length===2,'网盘收藏合并应新增 1')
+})
+
+
+check('音乐源备份往返：地址+正文+去重',()=>{
+ const b=buildBackup({musicSources:[
+  {name:'音源甲',url:'https://example.com/a.js',enabled:true,code:'// lx'},
+  {name:'音源甲副本',url:'https://example.com/a.js',code:'// dup'},
+  {name:'粘贴音源',url:'',enabled:false,code:'// pasted'},
+  {name:'空',url:'',code:''}]},'2026-01-01','1.0.5')
+ const back=parseBackup(JSON.parse(JSON.stringify(b)))
+ must(back.musicSources.length===2,'音乐源应去重留 2，实际 '+back.musicSources.length)
+ must(back.musicSources[1].enabled===false&&back.musicSources[1].code==='// pasted','粘贴音源正文/停用保留')
+ must(backupCounts(back).musicSources===2,'音乐源计数')
+})
 let failed=0
 for(const [name,ok,err] of checks){if(ok)console.log(`PASS ${name}`);else{failed++;console.log(`FAIL ${name}  -> ${err}`)}}
 console.log(`\n${checks.length-failed}/${checks.length} 通过`)

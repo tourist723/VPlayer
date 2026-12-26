@@ -92,6 +92,7 @@ def _spider_class_of(module):
 def _decode_source(raw):
     """按常见编码解码源文件（订阅导入写出来的不一定都是 UTF-8）。"""
     for enc in ('utf-8-sig', 'utf-8', 'gbk', 'latin-1'):
+        # 进程一启动就装上：批量搜索里任何一个线程触发编译，都在保护范围内。
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:

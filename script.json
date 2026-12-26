@@ -3,12 +3,12 @@
   "name": "VPlayer",
   "icon": "play.rectangle.on.rectangle.fill",
   "color": "#EF5038",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "runInApp": true,
-  "description": "在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源",
+  "description": "在 iPhone / iPad 的 Scripting 里运行的媒体播放工作台：视频源搜索播放、音乐、直播与网盘分享缓存；不含任何内容与真实站点源",
   "localizedDescriptions": {
-    "zh": "在 iPhone / iPad 的 Scripting 里运行的影视源播放工作台：导入源、搜索、选集、原生播放与直播；不含任何影视内容与真实站点源",
-    "en": "A video-source playback workbench for Scripting on iPhone / iPad: import sources, search, pick episodes, native playback and live TV. Contains no video content and no real site sources."
+    "zh": "在 iPhone / iPad 的 Scripting 里运行的媒体播放工作台：视频源搜索播放、音乐、直播与网盘分享缓存；不含任何内容与真实站点源",
+    "en": "A media playback workbench for Scripting on iPhone / iPad: video-source search and playback, music, live TV and cloud-drive share caching. Contains no content and no real site sources."
   },
   "author": {
     "name": "tourist723",

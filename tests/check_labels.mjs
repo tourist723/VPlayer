@@ -1,6 +1,6 @@
-// 选集标签规范化的离线校验：直接跑 labels.ts（Node 22 strip-types），不依赖 iOS。
+// 选集标签规范化的离线校验：直接跑 share.ts（原 labels）（Node 22 strip-types），不依赖 iOS。
 // 用法：node tests/check_labels.mjs
-import {epLabel, lineLabel, epLabels, epGrid, EP_COLS, EP_W, EP_PAGE, EP_COLS_WIDE, EP_PAGE_WIDE} from '../labels.ts'
+import {epLabel, lineLabel, epLabels, epGrid, EP_COLS, EP_W, EP_PAGE, EP_COLS_WIDE, EP_PAGE_WIDE} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {

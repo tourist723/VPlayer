@@ -1,6 +1,6 @@
 // 源库去重的离线用例：node --experimental-strip-types tests/check_dedupe.mjs
 // dedupe.ts 是纯函数模块，不 import scripting，可以直接在 Node 里跑。
-import {normName, fingerprint, planBatch, tally, dedupeExisting, baseNameOf, planOrphanAdoption, pruneInflatedIndex, isGeneratedImportFile} from '../dedupe.ts'
+import {normName, fingerprint, planBatch, tally, dedupeExisting, baseNameOf, planOrphanAdoption, pruneInflatedIndex, isGeneratedImportFile} from '../share.ts'
 
 let pass = 0
 let fail = 0

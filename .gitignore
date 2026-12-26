@@ -6,3 +6,4 @@ __pycache__/
 *.zip
 .screenshots/
 .tmp_diag/
+.cmsrun_test_tmp.ts
