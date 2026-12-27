@@ -510,7 +510,8 @@ export async function importSources(onProgress?:(done:number,total:number,name:s
 const paths=await DocumentPicker.pickFiles({allowsMultipleSelection:true})
 const valid=paths.filter(p=>{
 const lower=p.toLowerCase()
-return /\.(py|js|json|m3u8?|txt)$/.test(lower)
+// 无扩展名也放行：转发文件常丢扩展名，内容形态由调用方 textShape 分类。
+return /\.(py|js|json|m3u8?|txt)$/.test(lower)||!/\.[a-z0-9]{1,8}$/.test(lower.split('/').pop()??'')
 })
 if(!valid.length)return []
 const out:ImportedFile[]=[]

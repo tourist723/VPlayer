@@ -1,6 +1,7 @@
 // 源库去重的离线用例：node --experimental-strip-types tests/check_dedupe.mjs
 // dedupe.ts 是纯函数模块，不 import scripting，可以直接在 Node 里跑。
-import {normName, fingerprint, planBatch, tally, dedupeExisting, baseNameOf, planOrphanAdoption, pruneInflatedIndex, isGeneratedImportFile} from '../share.ts'
+import {normName, fingerprint, planBatch, tally, dedupeExisting, baseNameOf, planOrphanAdoption, pruneInflatedIndex, isGeneratedImportFile, sourceVersion, compareFreshness, classifySource, SHIM_MODULES} from '../share.ts'
+import {readdirSync} from 'node:fs'
 
 let pass = 0
 let fail = 0
@@ -50,7 +51,8 @@ await check('planBatch：同批重复只写一次', async () => {
     {name: 'A影院 (1)', body: '{"a":1}'},
     {name: 'A影院', body: '{"a":2}'},
   ])
-  eq(plans.map(p => p.action), ['add', 'skip', 'skip'], '第二条同名/同内容均跳过')
+  eq(plans.map(p => p.action), ['skip', 'skip', 'add'], '同批同名取最后一份（修复版），前面记重复')
+  eq(plans.map(p => p.reason), ['superseded', 'superseded', 'new'], '同批被后到版本取代有分类')
 })
 
 await check('planBatch：已有同内容 → skip；同名不同内容 → replace 复用旧 file', async () => {
@@ -155,6 +157,35 @@ await check('清单已被孤儿撑大：误登记条目移出，同名组保留�
     {file:'import_1700000000000_2.py',name:'import_1700000000000_2'},
   ])
   eq(allOrphan.keep.length,2,'全是恢复登记时不清零')
+})
+
+
+await check('导入诊断：版本/日期判据，旧版不覆盖新版', async () => {
+  eq(sourceVersion('# v'+[1,2,3].join('.')+' 修复\nclass Spider: pass').ver, [1,2,3], '文件头版本号')
+  eq(sourceVersion("__version__='2.0'").ver, [2,0], '__version__')
+  eq(compareFreshness('# v2.0\nx', '# v1.9\ny').kind, 'newer', '版本高者新')
+  eq(compareFreshness('# v1.0\nx', '# v2.0\ny').kind, 'older', '导入旧版不覆盖')
+  eq(compareFreshness('# v2.0\nx改', '# v2.0\ny').kind, 'older', '同版本不同内容不覆盖')
+  eq(compareFreshness('# 2026-12-27\nx', '# 2026-01-01\ny').kind, 'newer', '日期新者胜')
+  eq(compareFreshness('x', 'y').kind, 'unknown', '无标记不可比')
+  const fpOf = () => '# v2.0\n{"a":1}'
+  const older = await planBatch([{file:'o.json',name:'示例影院'}], [{name:'示例影院',body:'# v1.0\n{"a":2}'}], fpOf)
+  eq([older[0].action, older[0].reason], ['skip','older'], '旧版导入被拦下')
+  const newer = await planBatch([{file:'o.json',name:'示例影院'}], [{name:'示例影院',body:'# v3.0\n{"a":2}'}], fpOf)
+  eq([newer[0].action, newer[0].reason], ['replace','newer'], '新版更新')
+  const unk = await planBatch([{file:'o.json',name:'示例影院'}], [{name:'示例影院',body:'{"a":2}'}], () => '{"a":1}')
+  eq([unk[0].action, unk[0].detail], ['replace','无版本号，按导入顺序取后到'], '不可比按后到并注明')
+})
+
+await check('导入诊断：损坏/缺少支持分类与 shims 清单对账', () => {
+  eq(classifySource('a','json','{bad').kind, 'broken', 'JSON 语法损坏')
+  eq(classifySource('a','py','x=1').kind, 'broken', 'py 无 Spider 类')
+  eq(classifySource('a','py','import requests,json\nclass Spider: pass').kind, 'ok', 'shim+标准库齐全')
+  const miss = classifySource('a','py','import nonexistent_mod_xyz\nclass Spider: pass')
+  eq([miss.kind, miss.missing], ['unsupported',['nonexistent_mod_xyz']], '缺模块报出名字')
+  eq(classifySource('a','py','x="a.jar"\nclass Spider: pass').kind, 'unsupported', 'jar 形态缺支持')
+  const onDisk = readdirSync(new URL('../shims', import.meta.url)).filter(n => !n.startsWith('.') && n !== '__pycache__').map(n => n.replace(/\.py$/, '')).concat(['base']).sort()
+  eq([...SHIM_MODULES].sort(), onDisk, 'SHIM_MODULES 与 shims/ 目录逐项一致')
 })
 
 

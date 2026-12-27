@@ -19,7 +19,9 @@ unlinkSync(new URL('../.pikpak_segment_test_tmp.ts', import.meta.url))
 import {verifyDownloadedSize, verifyCacheBytes, probeMp4, progressFraction,
   sanitizePikPakCacheIndex, upsertPikPakCacheEntry, parseContentRange,
   resumeOffsetFor, plan416Recovery, chainIdFor, baseCacheKey, probeHead, headHex, isErrorPageHead,
-  migrateLegacyCacheIndex, inspectMp4, judgeMp4, mp4CodecPlayable} from '../pikpak_cache.ts'
+  migrateLegacyCacheIndex, inspectMp4, judgeMp4, mp4CodecPlayable,
+  cacheDeletePartition, cacheOtherChainPartition, cacheSiblingPaths,
+  isCacheOwnedFileName, planOrphanCacheFiles} from '../pikpak_cache.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -494,7 +496,7 @@ check('链标识隔离 + 首字节探针 + 旧索引迁移', () => {
   const viewSrc2 = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(viewSrc2.includes('pikpakCacheKey(ref.shareId, file.id, chainId)'), '缓存 key 含链标识')
   must(viewSrc2.includes('peekPikPakCacheAny'), '视频行按任意链查缓存状态')
-  must(viewSrc2.includes('then(bumpCache)'), '删除缓存后刷新行状态')
+  must(viewSrc2.includes('void deleteCacheEntry(entry.key)') && viewSrc2.includes('await removePikPakCacheEntry(base)'), '删除缓存走统一入口并刷新行状态')
   must(hostSrc.includes('probeRemoteHead'), '下载前预检文件头与总大小')
   must(hostSrc.includes('localHeadBad'), '续传前校验本地半截文件头')
 })
@@ -559,7 +561,7 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   must(viewSrc.includes('fillDurations') && viewSrc.includes('PikPak 视频时长：'), '打开时补查时长并 diag 来源')
   must(viewSrc.includes('completeEntries') && viewSrc.includes('key={"c-" + entry.key}'), '缓存管理枚举完整缓存视频')
   must(viewSrc.includes('getCompletePikPakCache(entry.key'), '完整缓存行播放按钮')
-  must(viewSrc.includes('removePikPakCacheEntry(entry.key)'), '完整缓存行删除按钮')
+  must(viewSrc.includes('void deleteCacheEntry(entry.key)'), '完整缓存行删除按钮')
   must(viewSrc.includes('function CacheRow') && viewSrc.includes('<Thumb url={props.thumb}'), '缓存行左预览图右名称/大小时长/按钮版式')
   must(viewSrc.includes('thumb={entry.thumb}') && viewSrc.includes('thumb={p.file.thumb}'), '缓存枚举带缩略图（无则占位）')
   must(viewSrc.includes('thumb: file.thumb'), '缓存时存缩略图 URL')
@@ -587,6 +589,101 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   must(viewSrc.includes('DragGesture') && viewSrc.includes('simultaneousGesture={backSwipe}') && viewSrc.includes('dx < 60'), '结果页右划返回上级')
   must(viewSrc.includes('videoOnly') && viewSrc.includes('f.kind === "video" || f.kind === "folder"'), '筛选按钮只显示视频（保留文件夹导航）再点关闭')
   must(viewSrc.includes('task.status === "running" ? "systemOrange"'), '缓存中状态黄色显示（与源链接收藏同色 systemOrange）')
+})
+
+await checkAsync('同一视频点击开关：再点取消，取消收尾前不新起任务', async () => {
+  const gates = []
+  const started = []
+  const q = createPikPakTaskQueue({maxParallel: 2, onChange: () => {},
+    run: async (task) => {
+      started.push(task.id)
+      await new Promise((res) => gates.push(res))
+      if (task.token.cancelled) throw new Error('已取消缓存。')
+    }})
+  // 界面 enqueueCache 的口径：先 queue.cancel(key)，活跃返回 true 即取消、不入队
+  const click = (id) => q.cancel(id) ? 'cancelled' : (q.enqueue(id, {}) ? 'started' : 'dup')
+  eq(click('S/F'), 'started', '首次点击起任务')
+  eq(click('S/F'), 'cancelled', '再点取消运行中任务')
+  eq(click('S/F'), 'cancelled', '取消收尾前再点仍只取消，不新起同写一文件的任务')
+  eq(q.enqueue('S/F', {}), false, '收尾前入队被去重挡住')
+  eq(started.length, 1, '全程只启动过一个任务')
+  gates.shift()(); await new Promise((r) => setTimeout(r, 0))
+  eq(q.list().find((t) => t.id === 'S/F').status, 'cancelled', '取消收尾记 cancelled')
+  eq(click('S/F'), 'started', '收尾后可重新点击缓存')
+  eq(click('S/G'), 'started', '另一视频可并行')
+  eq(click('S/H'), 'started', '第三个排队')
+  eq(click('S/H'), 'cancelled', '再点取消排队任务')
+  gates.splice(0).forEach((res) => res())
+  await new Promise((r) => setTimeout(r, 0))
+  must(!started.includes('S/H'), '排队取消的任务从未启动')
+  const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(viewSrc.includes('queue.cancel(key)'), '点击先取消活跃任务（开关语义）')
+  must(viewSrc.includes('t.payload.file.id === file.id'), '同 fileId 跨分享也认同一视频')
+  must(viewSrc.includes('cacheVerifyPending') && viewSrc.includes('cacheVerifyCancelled'),
+    '已缓存校验期间重复点击不产生第二个任务')
+  must(viewSrc.includes('缓存中，点击取消'), '行状态提示再点取消')
+})
+
+check('删除彻底：全部链+兄弟文件+孤儿计划', () => {
+  const entry = (key, path) => ({key, path, name: 'a.mp4', size: 1, expected: 1,
+    complete: true, at: 1, shareId: 'S', fileId: 'F', parentId: '', passCode: '',
+    chain: '', duration: 0, container: '', thumb: '', cover: ''})
+  const list = [entry('S/F#t720p', '/c/aaa.mp4'), entry('S/F#origin', '/c/bbb.mkv'),
+    entry('S/F#t1080p', '/c/ccc.mp4.remux.mp4'), entry('S/G#t720p', '/c/ddd.mp4')]
+  // 点任意一条链的删除，全部链都删；传 base key 结果一样
+  eq(cacheDeletePartition(list, 'S/F#t720p').hit.length, 3, '删一条链带走全部链')
+  eq(cacheDeletePartition(list, 'S/F').hit.length, 3, '按 base 删全部链')
+  eq(cacheDeletePartition(list, 'S/F').keep.map((e) => e.key).join(','), 'S/G#t720p', '其它视频保留')
+  eq(cacheDeletePartition(list, '').hit.length, 0, '空 key 不误删')
+  eq(cacheOtherChainPartition(list, 'S/F#t720p').hit.length, 2, '胜出链之外两条待清')
+  eq(cacheOtherChainPartition(list, 'S/F#t720p').keep.length, 2, '胜出链与其它视频保留')
+  const sib = cacheSiblingPaths('/c/aaa.mp4')
+  for (const n of ['aaa.mp4', 'aaa.mp4.remux.mp4', 'aaa.mp4.remux.mp4.samples.tmp',
+    'aaa.mp4.samples.tmp', 'aaa.mp4.seekfix.mp4', 'aaa.mp4.remux.mp4.seekfix.mp4'])
+    must(sib.includes('/c/' + n), '兄弟组含 ' + n)
+  eq(cacheSiblingPaths('/c/aaa.mp4.remux.mp4').join(','),
+    cacheSiblingPaths('/c/aaa.mp4').join(','), '从 remux 路径反推同一兄弟组')
+  eq(cacheSiblingPaths('/c/aaa.mp4.remux.mp4.samples.tmp').join(','),
+    cacheSiblingPaths('/c/aaa.mp4').join(','), '从 samples 临时反推同一兄弟组')
+  const hex = '0123456789abcdef01234567'
+  eq(isCacheOwnedFileName(hex + '.mp4'), true, '摘要落盘名属本脚本')
+  eq(isCacheOwnedFileName(hex + '.cover.jpg'), true, '封面名属本脚本')
+  eq(isCacheOwnedFileName('x.mp4.remux.mp4'), true, 'remux 产物属本脚本')
+  eq(isCacheOwnedFileName('我的视频.mp4'), false, '用户自放文件不认')
+  eq(isCacheOwnedFileName('notes.txt'), false, '无关文件不认')
+  const hex2 = 'fedcba9876543210fedcba98'
+  const hex3 = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+  const plan = planOrphanCacheFiles(
+    [hex + '.mp4', hex + '.mp4.remux.mp4', hex + '.cover.jpg',
+     hex2 + '.mp4', hex2 + '.mp4.samples.tmp', hex3 + '.mp4',
+     '我的视频.mp4', 'notes.txt'],
+    ['/c/' + hex + '.mp4', '/c/' + hex + '.cover.jpg'], // 索引引用（含兄弟展开）
+    [hex2 + '.mp4']) // 正在下载，保护
+  eq(plan.join(','), hex3 + '.mp4', '只清无引用非在途的本脚本文件')
+  const plan2 = planOrphanCacheFiles([hex + '.mp4', hex + '.mp4.remux.mp4'],
+    ['/c/' + hex + '.mp4.remux.mp4'], [])
+  eq(plan2.length, 0, '索引登记 remux 时 TS 源不算孤儿')
+  const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  const host = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
+  must(viewSrc.includes('async function deleteCacheEntry') &&
+    viewSrc.includes('queue.cancel(t.id)'), '删除先取消同视频任务并等收尾')
+  must((viewSrc.match(/void deleteCacheEntry\(/g) || []).length >= 3,
+    '完整/任务/半截三处删除统一入口')
+  must(viewSrc.includes('cleanupPikPakCacheOrphans(props.diag)'),
+    '打开缓存管理触发孤儿清理')
+  must(host.includes('cacheDeletePartition(loadPikPakCacheIndex(), key)'),
+    '宿主删除按全部链归组')
+  must(host.includes('removeCacheEntryFiles') && host.includes('cacheEntryFilePaths'),
+    '宿主删除文件整组（路径兄弟+封面+推导落盘名）')
+  must(host.includes('protectCacheNames') && host.includes('isProtectedCacheName(e.path)'),
+    '在途文件登记保护，统计不碰')
+  must(host.includes('pruneOtherCacheChains'), '缓存成功后清其它链残骸')
+  must(host.includes('if (!loadPikPakCacheIndex().some((e) => e.key === entry.key)) return "";'),
+    '抽帧写盘前复查条目未被删')
+  const runtime = readFileSync(new URL('../runtime.py', import.meta.url), 'utf8')
+  must(runtime.includes('os.remove(out_path)') &&
+    runtime.includes('os.remove(path + ".seekfix.mp4")'),
+    'remux/seek 修复失败清半成品')
 })
 
 let failed = 0

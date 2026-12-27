@@ -11,7 +11,7 @@
   // 多个视频排队并行缓存（上限 2），完成时播放最后点选的那个。
 import {AVPlayerView,Button,DragGesture,Group,HStack,Image,PIPStatus,Section,Spacer,Text,TextField,VStack,ZStack,useEffect,useObservable,useRef,useState} from 'scripting'
 import {PikPakFavItem,groupPikPakFavorites,isPikPakFavorited,pikpakFavKey,pikpakFavShareUrl,removePikPakFavorite,sanitizePikPakFavList,togglePikPakFavorite,PikPakQueueTask,createPikPakTaskQueue,baseCacheKey,chainIdFor,PikPakShareClient,ShareFile,ShareRef,formatDuration,formatSize,parseShareText,thumbOf} from './pikpak_cache'
-import {PikPakDownloadProgress,clearPikPakCache,downloadPikPakCached,getCompletePikPakCache,loadPikPakCacheIndex,peekPikPakCacheAny,pikpakCacheKey,pikpakCacheStats,pikpakDeviceId,pikpakFetch,pikpakMd5,removePikPakCacheEntry,updatePikPakCacheThumb,extractPikPakCover} from './pikpak_host'
+import {PikPakDownloadProgress,cleanupPikPakCacheOrphans,clearPikPakCache,downloadPikPakCached,getCompletePikPakCache,loadPikPakCacheIndex,peekPikPakCacheAny,pikpakCacheKey,pikpakCacheStats,pikpakDeviceId,pikpakFetch,pikpakMd5,removePikPakCacheEntry,updatePikPakCacheThumb,extractPikPakCover} from './pikpak_host'
 const G: any = globalThis as any;
 const ACCENT = "#0A84FF";
 const BUTTON_BG = { light: "#E9E9EE", dark: "#2C2C30" };
@@ -123,6 +123,12 @@ const viewHooks = { diag: (text: string) => {}, keeperStart: () => {}, keeperSto
 onTasks: (tasks: CacheTask[]) => {}, onNotice: (text: string) => {},
 onPlay: (path: string, name: string) => {}, onCacheChanged: () => {} };
 let playIntentKey = "";
+// 已缓存视频点击后先异步校验才播放/转缓存：校验期间的重复点击
+// 按取消处理。否则两次校验先后返回、第一个任务又恰好快速结束时，
+// 第二次会再起一个同视频任务（队列去重只挡同时在跑的）。
+const cacheVerifyPending = new Set<string>();
+// 校验期间再点等于取消这次点击：校验返回后不播放也不转缓存。
+const cacheVerifyCancelled = new Set<string>();
 let cacheQueue: ReturnType<typeof createPikPakTaskQueue<CachePayload>> | null = null;
 function getCacheQueue() {
 if (!cacheQueue)
@@ -142,7 +148,9 @@ let lastNotify = 0;
 try {
 const client = new PikPakShareClient({ fetchFn: pikpakFetch, md5Hex: pikpakMd5, deviceId: pikpakDeviceId() });
 await client.openShare(ref);
+if (task.token.cancelled) throw new Error("已取消缓存。");
 const candidates = await client.playbackCandidates(file);
+if (task.token.cancelled) throw new Error("已取消缓存。");
 if (!candidates.length) throw new Error("这个文件没有可用直链，分享可能已失效。");
 const pickFrom = (list: typeof candidates, wantTranscoded: boolean) => {
 const o = list.find((c) => c.quality === "origin");
@@ -213,6 +221,7 @@ const ordered = [picked].concat(candidates.filter((c) => c !== picked));
 let path = "";
 let lastErr: any = null;
 for (let i = 0; i < ordered.length; i++) {
+if (task.token.cancelled) throw new Error("已取消缓存。");
 try {
 path = await attempt(ordered[i]);
 lastErr = null;
@@ -230,6 +239,9 @@ viewHooks.onCacheChanged();
 }
 }
 if (!path) throw lastErr || new Error("缓存失败。");
+// 下载刚完成就被取消：不自动播放、不抽封面，完整缓存保留，
+// 下次点击直接播放。队列会按 token 把状态记为已取消。
+if (task.token.cancelled) throw new Error("已取消缓存。");
 task.payload.path = path;
 task.payload.fraction = 1;
 const doneEntry = loadPikPakCacheIndex().find((e) => e.complete && e.path === path);
@@ -462,17 +474,49 @@ setError(String((e as any)?.message || e));
 function enqueueCache(ref: ShareRef, file: ShareFile, wantPlay = false) {
 setError("");
 const key = pikpakCacheKey(ref.shareId, file.id);
+// 同一视频只触发一次缓存：已有排队/下载中任务时再点等于取消，
+// 不再入队第二个。queue.cancel 对活跃任务返回 true 并真正取消
+// （排队任务直接置取消不启动，运行任务置 token 并中断下载）；
+// 取消收尾期间任务仍是 running，再点也只会重复取消、不会新起
+// 一个与旧任务同写一个文件的任务，收尾后才能重新点击缓存。
+// 同 fileId 经不同分享打开也算同一视频，一并认活跃任务。
+const queue = getCacheQueue();
+const sameFileTask = file.id
+? queue.list().find((t) => t.id !== key && t.payload.file.id === file.id &&
+(t.status === "queued" || t.status === "running"))
+: undefined;
+if (queue.cancel(key) || (sameFileTask && queue.cancel(sameFileTask.id))) {
+if (playIntentKey === key || (sameFileTask && playIntentKey === sameFileTask.id))
+playIntentKey = "";
+setNotice("已取消缓存，半截文件保留，下次点缓存续传。");
+return;
+}
+if (cacheVerifyPending.has(key)) {
+cacheVerifyCancelled.add(key);
+if (playIntentKey === key) playIntentKey = "";
+setNotice("已取消。");
+return;
+}
 if (wantPlay) playIntentKey = key;
 else if (playIntentKey === key) playIntentKey = "";
 const cached = peekPikPakCacheAny(key);
 if (cached && cached.complete && cached.path) {
+cacheVerifyPending.add(key);
 void getCompletePikPakCache(cached.key, file.name, cached.expected || 0, 0, props.diag).then((hit) => {
+if (cacheVerifyCancelled.has(key)) {
+cacheVerifyCancelled.delete(key);
+bumpCache();
+return;
+}
 if (hit) playPath(hit.path, file.name);
 else {
 bumpCache();
 startCacheTask(key, ref, file, null);
 }
-});
+}).then(
+() => { cacheVerifyPending.delete(key); cacheVerifyCancelled.delete(key); },
+() => { cacheVerifyPending.delete(key); cacheVerifyCancelled.delete(key); }
+);
 return;
 }
 startCacheTask(key, ref, file, cached);
@@ -491,6 +535,34 @@ path: "",
 chain: "",
 });
 setNotice(added ? "已加入缓存列表，后台缓存中" : "已在缓存列表中");
+}
+// 删除缓存（完整/半截/任务行统一入口）：同视频有任务在跑时先
+// 取消并等它收尾再删文件与索引。直接删的话任务收尾登记半截
+// 会把条目和文件写回来，表现为“删掉的视频又出现在缓存里”。
+// 等待期间再点该视频只会重复取消（任务仍 running），不会新起。
+async function deleteCacheEntry(key: string) {
+const base = baseCacheKey(key);
+const fileId = base.split("/")[1] || "";
+const queue = getCacheQueue();
+// 同 fileId 经不同分享起的任务也算同视频，一并取消等收尾。
+const active = () => queue.list().filter((t) =>
+(t.id === base || (fileId && t.payload.file.id === fileId)) &&
+(t.status === "queued" || t.status === "running"));
+if (active().length) {
+setNotice("正在取消缓存任务，收尾后删除…");
+for (const t of active()) queue.cancel(t.id);
+if (playIntentKey === base) playIntentKey = "";
+// 取消后下载/直链请求都有超时收尾；上限兜底防任务卡死删不掉，
+// 超时后仍删，残留由打开缓存管理时的孤儿清理收尾。
+for (let waited = 0; active().length && waited < 35000; waited += 250)
+await new Promise((resolve) => setTimeout(resolve, 250));
+}
+queue.remove(base);
+for (const t of queue.list())
+if (fileId && t.payload.file.id === fileId) queue.remove(t.id);
+await removePikPakCacheEntry(base);
+setNotice("已删除缓存。");
+bumpCache();
 }
 function copyFavLink(item: PikPakFavItem) {
 const url = pikpakFavShareUrl(item);
@@ -829,7 +901,7 @@ isVideo ? (file.duration > 0 ? "时长 " + formatDuration(file.duration) : "时�
 ]
 .filter(Boolean)
 .join(" · ");
-const status = taskActive ? (task && task.status === "running" ? "缓存中" : "排队中") : cached && cached.complete ? "已缓存，点击播放" : cached && cached.size > 0 ? "已缓存 " + formatSize(cached.size) + "，点击续传" : isVideo ? "点击缓存" : file.kind === "folder" ? "点击打开" : "不支持";
+const status = taskActive ? (task && task.status === "running" ? "缓存中，点击取消" : "排队中，点击取消") : cached && cached.complete ? "已缓存，点击播放" : cached && cached.size > 0 ? "已缓存 " + formatSize(cached.size) + "，点击续传" : isVideo ? "点击缓存" : file.kind === "folder" ? "点击打开" : "不支持";
 const rowTap = () => {
 if (file.kind === "folder") { if (!busy) void enterFolder(file); }
 else if (isVideo) enqueueCache(currentRef, file, !!(cached && cached.complete));
@@ -933,7 +1005,7 @@ title="删除"
 systemImage="trash"
 destructive
 width={104}
-action={() => { void removePikPakCacheEntry(entry.key).then(bumpCache); }}
+action={() => { void deleteCacheEntry(entry.key); }}
 />
 </CacheRow>
 );
@@ -957,16 +1029,19 @@ action={() => getCacheQueue().cancel(task.id)} />
 ) : null}
 {task.status === "done" && p.path ? (
 <ActionButton title="播放" systemImage="play.fill" prominent width={104} action={() => {
-void getCompletePikPakCache(task.id, p.name, 0, 0, props.diag).then((hit) => {
+// task.id 是 base key，索引条目带链后缀：按 base 找完整条目再校验，
+// 直接拿 base 查必然落空、绕过校验与 seek 修复。
+const doneEntry = loadPikPakCacheIndex().find(
+(e) => e.complete && baseCacheKey(e.key) === task.id);
+if (!doneEntry) { playPath(p.path, p.name); return; }
+void getCompletePikPakCache(doneEntry.key, p.name, 0, 0, props.diag).then((hit) => {
 if (hit) playPath(hit.path, p.name);
-else playPath(p.path, p.name);
+else { setNotice("缓存已失效，已从列表移除。"); bumpCache(); }
 });
 }} />
 ) : null}
-{task.status !== "running" ? (
 <ActionButton title="删除" systemImage="trash" destructive width={104}
-action={() => { getCacheQueue().remove(task.id); void removePikPakCacheEntry(task.id).then(bumpCache); }} />
-) : null}
+action={() => { void deleteCacheEntry(task.id); }} />
 </CacheRow>
 );
 });
@@ -994,7 +1069,7 @@ kind: "video", mime: "", thumb: entry.thumb || "", duration: entry.duration || 0
 }
 />
 <ActionButton title="删除" systemImage="trash" destructive width={104}
-action={() => { void removePikPakCacheEntry(entry.key).then(bumpCache); }} />
+action={() => { void deleteCacheEntry(entry.key); }} />
 </CacheRow>
 );
 });
@@ -1013,8 +1088,18 @@ systemImage="internaldrive"
 action={() => {
 setShowCache(!showCache);
 setConfirmClear(false);
+if (!showCache) {
+// 打开缓存管理先清孤儿残留（在途下载文件受保护不删），
+// 再统计与补封面，列表与占用口径才干净。
+void (async () => {
+const swept = await cleanupPikPakCacheOrphans(props.diag);
+if (swept > 0) bumpCache();
+await refreshCacheInfo();
+void backfillCacheThumbs();
+})();
+} else {
 void refreshCacheInfo();
-if (!showCache) void backfillCacheThumbs();
+}
 }}
 />
 </HStack>

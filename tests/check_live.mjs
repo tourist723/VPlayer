@@ -1,6 +1,6 @@
 // 直播源解析离线校验：直接跑 share.ts 内的直播解析层（原 live.ts 已合并），不联网。
 // 用法：node tests/check_live.mjs
-import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, livePlaylistRefs, liveGroups, liveChannelKey} from '../share.ts'
+import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, sourceCodeExt, textShape, deepTextShape, textSampleFeature, livePlaylistRefs, liveGroups, liveChannelKey} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -66,6 +66,34 @@ check('isLivePlaylistText：与 JSON/HTML/空文本区分', () => {
   must(!isLivePlaylistText('只有一行,https://x.example.com/a.m3u8'), '单行不误判')
 })
 
+check('点播源代码不进直播解析：正文带直播模板字符串不误判', () => {
+  // .py spider 正文里常有 #EXTINF/#genre# 模板与「名称,地址」数据行，
+  // 曾被子串嗅探误判成直播表，解析 0 频道刷屏且源进不了源库。
+  const py = [
+    'from base.spider import Spider',
+    'class Spider(Spider):',
+    '    def playerContent(self, flag, id, vip):',
+    "        lines = ['#EXTINF:-1,' + name]",
+    "        genre = '央视,#genre#'",
+    "        data = [('频道一', 'https://cdn.example.com/a.m3u8')]",
+    "        return {'parse': 0, 'url': id}"
+  ].join('\n')
+  eq(sourceCodeExt(py), 'py', 'py 代码识别')
+  must(!isLivePlaylistText(py), 'py 点播源不得误判直播表')
+  const js = [
+    "var rule = {title: '示例', host: 'https://example.com', play_parse: true}",
+    "function lazy() { return '#EXTINF:-1,频道' }",
+    'module.exports = rule'
+  ].join('\n')
+  eq(sourceCodeExt(js), 'js', 'js 代码识别')
+  must(!isLivePlaylistText(js), 'js 点播源不得误判直播表')
+  eq(sourceCodeExt(M3U), '', 'M3U 不是代码')
+  eq(sourceCodeExt('央视,#genre#\n频道一,https://x.example.com/a.m3u8'), '', 'TXT 频道表不是代码')
+  // 真直播表仍识别（行锚定判定不误伤）。
+  must(isLivePlaylistText('#EXTINF:-1,频道一\nhttps://x.example.com/a.m3u8'), '无头 M3U 应识别')
+  must(isLivePlaylistText('频道一,https://x.example.com/a.m3u8\n频道二,https://x.example.com/b.m3u8\n频道三,https://x.example.com/c.m3u8'), 'TXT 多行应识别')
+})
+
 check('JSON 频道数组：channels 容器与多地址', () => {
   const chs = parseLiveJson({channels: [
     {name: '频道一', group: '央视', url: 'https://cdn.example.com/a.m3u8#https://cdn2.example.com/a.m3u8'},
@@ -98,6 +126,105 @@ check('分组清单与频道键', () => {
   eq(groups[0].name, '央视', '首组')
   eq(groups[0].count, 1, '首组频道数（合并后）')
   eq(liveChannelKey(chs[0]), '央视|频道一', '频道键')
+})
+
+check('textShape：文本 N.txt 形态分类（不进直播跳过）', () => {
+  eq(textShape('from base.spider import Spider\nclass Spider(Spider):\n    def homeContent(self, filter):\n        return {}'), 'py', 'txt 里的 py 代码')
+  eq(textShape('var rule = {title: "示例"}\nmodule.exports = rule'), 'js', 'txt 里的 js 代码')
+  eq(textShape('{"sites": []}'), 'json', 'txt 里的 JSON 订阅')
+  eq(textShape(M3U), 'live', '真直播表')
+  eq(textShape('https://example.com/a.json\nhttps://example.com/b.json'), 'urls', '链接清单')
+  eq(textShape('<html></html>'), 'html', '网页')
+  eq(textShape('随便一段说明文字'), 'note', '说明文')
+  eq(textShape('  '), 'empty', '空')
+})
+
+check('msg-stub：附件消息存根优先判定，不误判加密/base64', () => {
+  // 样本形态：频道名 + 日期 + ⬇️ 附件文件名，60 字节量级，没有插件本体。
+  const stub = '示例标题\n2026-12-27 14:00\n⬇️ 示例源.py'
+  const d = deepTextShape(stub)
+  eq(d.shape, 'msg-stub', '存根形态')
+  eq(d.ext, '', '存根不可导入')
+  must(d.detail.includes('下载附件本体'), 'detail 明说下载附件本体：' + d.detail)
+  eq(textShape('示例标题\n12月27日\n⬇️ abcDEF123456.py (12 KB)'), 'msg-stub', '文件名像 token 也不误判编码串')
+  eq(textShape('示例标题\n2026/12/27\n示例源.py'), 'msg-stub', '裸文件名行 + 日期行')
+  // 真插件正文（长、带代码结构）不算存根，哪怕注释里有下载标记。
+  const py = '# ⬇️ 示例源.py 2026-12-27\nfrom base.spider import Spider\nclass Spider(Spider):\n    def homeContent(self, filter):\n        return {"class": []}  # ' + 'x'.repeat(400)
+  eq(textShape(py), 'py', '真 py 不误判存根')
+  // 长说明文提到附件名不是存根。
+  eq(textShape('使用说明：先下载示例源.py 再导入，更新日期 2026-12-27。\n' + '这是说明文字，介绍导入步骤和注意事项，请仔细阅读后再操作。\n'.repeat(10)), 'note', '长说明文不是存根')
+})
+
+check('deepTextShape：base64/hex/urlencode 解码后是源则导入', () => {
+  const py = 'from base.spider import Spider\nclass Spider(Spider):\n    def homeContent(self, filter):\n        return {}'
+  const b64 = Buffer.from(py, 'utf8').toString('base64')
+  let d = deepTextShape(b64)
+  eq(d.shape, 'b64-py', 'b64 py 形态')
+  eq(d.ext, 'py', 'b64 py ext')
+  eq(d.body, py, 'b64 py body 是解码正文')
+  // 换行包裹（64 列）与 urlsafe + 缺 padding。
+  const wrapped = b64.replace(/(.{64})/g, '$1\n')
+  eq(deepTextShape(wrapped).shape, 'b64-py', '包裹 b64')
+  const urlsafe = Buffer.from(JSON.stringify({sites: [{name: '示例', api: 'https://example.com/api.php'}]}), 'utf8')
+    .toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  d = deepTextShape(urlsafe)
+  eq(d.shape, 'b64-json', 'urlsafe b64 json')
+  eq(d.ext, 'json', 'b64 json ext')
+  must(d.body.includes('example.com'), 'b64 json body')
+  // 嵌套一层 base64。
+  eq(deepTextShape(Buffer.from(b64, 'utf8').toString('base64')).shape, 'b64-py', '嵌套 b64')
+  // hex 与 urlencode。
+  eq(deepTextShape(Buffer.from(py, 'utf8').toString('hex')).shape, 'hex-py', 'hex py')
+  eq(deepTextShape(encodeURIComponent('{"sites":[{"name":"示例","api":"https://example.com/api.php"}]}')).shape, 'urlencoded-json', 'urlencode json')
+  // b64 直播表。
+  eq(deepTextShape(Buffer.from(M3U, 'utf8').toString('base64')).shape, 'b64-live', 'b64 live')
+  // 解码后是二进制/配置：明确分类、不导入。
+  d = deepTextShape(Buffer.from([0x1f, 0x8b, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]).toString('base64'))
+  eq(d.shape, 'b64-bin', 'gzip 串分类')
+  eq(d.ext, '', 'gzip 串不导入')
+  d = deepTextShape(Buffer.from('token=abc123\nkey=xyz789\nmode=1', 'utf8').toString('base64'))
+  eq(d.shape, 'b64-config', 'b64 配置串分类')
+  eq(d.ext, '', 'b64 配置不导入')
+  // 普通英文长词不误判 base64。
+  eq(textShape('thisisaverylongenglishwordwithoutanyspacesatallhere'), 'text', '英文长词不是 b64')
+})
+
+check('deepTextShape：代码块/注释 JSON/内嵌 JSON/小直播表提取导入', () => {
+  const py = 'from base.spider import Spider\nclass Spider(Spider):\n    def searchContent(self, key, quick):\n        return {}'
+  let d = deepTextShape('示例源，使用方法见下：\n```python\n' + py + '\n```')
+  eq(d.shape, 'py', '围栏 py')
+  eq(d.via, 'fence', '围栏 via')
+  eq(d.body, py, '围栏 body')
+  d = deepTextShape('// 示例订阅\n{"sites": [{"name": "示例", "api": "https://example.com/api.php"}]}')
+  eq(d.shape, 'json', '注释行后 JSON')
+  must(d.body.trimStart().startsWith('{'), '内嵌 JSON body 只留 JSON 段')
+  d = deepTextShape('{\n  // 站点列表\n  "sites": [{"name": "示例", "api": "https://example.com/api.php"}] /* 完 */\n}')
+  eq(d.shape, 'json', '带注释 JSON')
+  eq(d.via, 'json-comment', '注释 JSON via')
+  must(JSON.parse(d.body).sites.length === 1, '剥注释后可解析')
+  eq(textShape('频道一,https://cdn.example.com/a.m3u8\n频道二,https://cdn.example.com/b.m3u8'), 'live', '两条频道行也是直播表')
+  // 说明文里的单个示例地址不误判直播。
+  eq(textShape('使用说明：把地址填到播放器里，例如\n频道一,https://cdn.example.com/a.m3u8\n然后保存即可观看，注意网络环境。'), 'note', '说明示例不误判直播')
+})
+
+check('deepTextShape：配置串/说明/磁链/片段明确分类 + 样本脱敏', () => {
+  eq(textShape('https://example.com/api$$$token123$$$mode'), 'config', 'ext 分隔串')
+  eq(textShape('host=example.com\nport=8080\npath=/api'), 'config', 'kv 配置')
+  eq(textShape('a=1&b=2&c=3'), 'config', 'query 配置串')
+  eq(textShape('# 使用说明\n先导入源，再到首页浏览。\n更新日志：修复搜索。'), 'note', '说明文')
+  eq(textShape('magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\nmagnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcd'), 'magnet', '磁链清单')
+  eq(textShape('<?xml version="1.0"?><plist><dict></dict></plist>'), 'xml', 'plist')
+  eq(textShape('def helper(x):\n    return self.fetch(x)'), 'code-frag', '代码片段')
+  eq(textShape('class Spider:\n    def homeContent(self, filter):\n        return {}'), 'py', 'class Spider 无括号')
+  eq(textShape('rule = {title: "示例", host: "https://example.com"}'), 'js', '裸 rule 赋值')
+  eq(textShape("import base64\nexec(base64.b64decode('aGVsbG8='))"), 'py', '混淆 py 加载器')
+  eq(textShape("eval(atob('dmFyIHg9MQ=='))"), 'js', '混淆 js 加载器')
+  // 样本特征只报形态、不含原文（token 不得出现在特征串里）。
+  const secret = 'host=example.com\ntoken=SUPERSECRETVALUE123\nport=8080'
+  const sample = textSampleFeature(secret)
+  must(!sample.includes('SUPERSECRET') && !sample.includes('example.com'), '样本特征泄原文：' + sample)
+  must(/len=\d+ lines=3 maxLine=\d+ first=kv charset=/.test(sample), '样本特征格式：' + sample)
+  eq(deepTextShape(secret).sample, sample, 'deep 结果带脱敏样本')
 })
 
 let failed = 0

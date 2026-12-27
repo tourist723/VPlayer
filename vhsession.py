@@ -302,6 +302,38 @@ def _base_url_of(inst):
     return ''
 
 
+def init_spider(spider, extend=''):
+    """初始化源实例：init(extend) 为主，setExtendInfo 为辅。
+
+    插件生态里 ext（站点配置串）有两种注入写法：覆盖 init(extend)，
+    或只覆盖 setExtendInfo(extend) 等宿主调用。只调 init 会让后者
+    拿不到配置（表现为分类空白/接口参数缺失），所以两个都送：
+    先 init，再在子类确实覆盖了 setExtendInfo 时补调一次。
+    init 的抛错口径与原加载路径一致（TypeError 时退到无参 init，
+    其余异常照常上抛）；setExtendInfo 补调失败不阻断加载。
+    """
+    if hasattr(spider, 'init'):
+        try:
+            spider.init(extend)
+        except TypeError:
+            spider.init()
+    setter = getattr(spider, 'setExtendInfo', None)
+    if callable(setter):
+        # 基类自带的 setExtendInfo 与 init 同值，无需重复调；
+        # 只有子类覆盖过的才补调（按 __func__ 是否为基类实现判断）。
+        try:
+            from base.spider import Spider as _BaseSpider
+            overridden = getattr(setter, '__func__', setter) is not _BaseSpider.setExtendInfo
+        except Exception:
+            overridden = True
+        if overridden:
+            try:
+                setter(extend)
+            except Exception:
+                pass
+    return spider
+
+
 def get_spider(path, extend=''):
     """返回 (spider, reused)。源文件 mtime 变化时会重建。
 
@@ -329,11 +361,7 @@ def get_spider(path, extend=''):
         if spider_cls is None:
             raise ValueError('源文件里没找到 Spider 类（也没有实现任何内容方法的类）')
         spider = spider_cls()
-        if hasattr(spider, 'init'):
-            try:
-                spider.init(extend)
-            except TypeError:
-                spider.init()
+        init_spider(spider, extend)
         # 挂 base_url 供 playerContent 相对地址拼绝对用。
         spider._vh_base_url = _base_url_of(spider)
         _cache[path] = {'mtime': mtime, 'spider': spider, 'module': module}

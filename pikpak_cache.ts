@@ -222,6 +222,82 @@ export function baseCacheKey(key: string): string {
 const i = String(key || "").indexOf("#");
 return i >= 0 ? String(key).slice(0, i) : String(key || "");
 }
+// 删除一个视频要删它全部链条目（原画/各转码档各一份文件+封面）：
+// 只删点中的那条链，其余链文件会留在缓存文件夹里“莫名出现”。
+// key 传完整链 key 或 base key 都一样，按 base 归组。
+export function cacheDeletePartition(list: PikPakCacheEntry[], key: string):
+{ hit: PikPakCacheEntry[]; keep: PikPakCacheEntry[] } {
+const base = baseCacheKey(key);
+const hit: PikPakCacheEntry[] = [], keep: PikPakCacheEntry[] = [];
+for (const e of list || [])
+if (base && baseCacheKey(e.key) === base) hit.push(e); else keep.push(e);
+return { hit, keep };
+}
+// 某条链缓存成功后，同视频其它链条目（换链前留下的半截/旧完整）
+// 不再需要：留着只会占空间且删除时漏删。keepKey 为胜出链。
+export function cacheOtherChainPartition(list: PikPakCacheEntry[], keepKey: string):
+{ hit: PikPakCacheEntry[]; keep: PikPakCacheEntry[] } {
+const base = baseCacheKey(keepKey);
+const hit: PikPakCacheEntry[] = [], keep: PikPakCacheEntry[] = [];
+for (const e of list || [])
+if (base && e.key !== keepKey && baseCacheKey(e.key) === base) hit.push(e);
+else keep.push(e);
+return { hit, keep };
+}
+// 一个缓存文件在同目录下的全部兄弟文件：TS 源、remux 产物、
+// remux 的 samples 临时文件、seek 修复临时文件。删除/孤儿判定
+// 都要整组看，只删索引登记的那个路径必然漏掉其余几个。
+export function cacheSiblingPaths(path: string): string[] {
+let core = String(path || "");
+if (!core) return [];
+const suffixes = [".seekfix.mp4", ".samples.tmp", ".remux.mp4"];
+let stripped = true;
+while (stripped) {
+stripped = false;
+for (const s of suffixes)
+if (core.toLowerCase().endsWith(s)) {
+core = core.slice(0, core.length - s.length);
+stripped = true;
+}
+}
+if (!core) return [String(path)];
+return [core, core + ".remux.mp4", core + ".remux.mp4.samples.tmp",
+core + ".samples.tmp", core + ".seekfix.mp4", core + ".remux.mp4.seekfix.mp4"];
+}
+function cacheBaseName(name: string): string {
+const parts = String(name || "").split("/");
+return parts[parts.length - 1] || "";
+}
+// 只认本脚本自己会生成的文件名形态：key 摘要（24 位 hex）打头，
+// 或 remux/seekfix/samples/cover 兄弟后缀。缓存目录在 Documents
+// 里用户可见，形态之外的文件一律不碰，宁可漏清不可误删。
+export function isCacheOwnedFileName(name: string): boolean {
+const base = cacheBaseName(name);
+if (!base) return false;
+if (/^[0-9a-f]{24}\./.test(base)) return true;
+return /\.(remux\.mp4|seekfix\.mp4|samples\.tmp|cover\.jpg)$/i.test(base);
+}
+// 孤儿清理计划：目录里形态属本脚本、且不被索引引用、也不在
+// 保护名单（正在下载/校验/抽帧）里的文件。引用与保护都按兄弟
+// 整组展开：索引登记 TS 源时，它的 remux 产物不算孤儿，反之亦然。
+export function planOrphanCacheFiles(fileNames: string[], referencedNames: string[],
+protectedNames: string[]): string[] {
+const keep = new Set<string>();
+for (const name of (referencedNames || []).concat(protectedNames || [])) {
+const base = cacheBaseName(name);
+if (!base) continue;
+keep.add(base);
+for (const sib of cacheSiblingPaths(base)) keep.add(cacheBaseName(sib));
+}
+const out: string[] = [], seen = new Set<string>();
+for (const name of fileNames || []) {
+const base = cacheBaseName(name);
+if (!base || seen.has(base)) continue;
+seen.add(base);
+if (isCacheOwnedFileName(base) && !keep.has(base)) out.push(base);
+}
+return out;
+}
 const HEAD_BOX = ["ftyp", "styp", "free", "skip", "wide", "moov", "moof", "mdat", "pnot", "sidx"];
 export function headHex(head: Uint8Array): string {
 let out = "";

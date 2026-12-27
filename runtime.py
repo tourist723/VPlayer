@@ -57,6 +57,18 @@ def _invoke_adapt(fn,args):
         # self 不算（方法已绑定）。
         if params and params[0].name=='self':
             max_pos-=1
+        # 窄签名不只是少收参数，参数含义也可能错位：插件生态里 searchContent
+        # 有 (key, pg) 两参形态（宿主传 [key, quick, pg]，直接截断会把
+        # quick=False 当页码），categoryContent 有 (tid, pg, extend) 三参
+        # 形态（截断会把 filter 当 extend）。按参数名对位重排后再截断。
+        names=[p.name for p in params if p.kind in (p.POSITIONAL_ONLY,p.POSITIONAL_OR_KEYWORD)]
+        if names and names[0]=='self':names=names[1:]
+        if len(args)==3 and len(names)==2 and names[1] in ('pg','page','p'):
+            args=[args[0],args[2]]
+        elif len(args)==3 and len(names)==3 and names[1] in ('pg','page','p') and names[2]=='quick':
+            args=[args[0],args[2],args[1]]
+        elif len(args)==4 and len(names)==3 and names[2] in ('extend','ext','filter_extend'):
+            args=[args[0],args[1],args[3]]
         if len(args)>max_pos:
             args=args[:max_pos]
         # 无法解析签名（内置函数等），直接调。
@@ -182,7 +194,11 @@ def load_direct(path,extend):
     module=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     spider=module.Spider()
-    if hasattr(spider,'init'):spider.init(extend)
+    # 与 vhsession 同口径：init(extend) + 子类覆盖的 setExtendInfo 补调。
+    if vhsession is not None:
+        vhsession.init_spider(spider,extend)
+    elif hasattr(spider,'init'):
+        spider.init(extend)
     return spider,False
 
 # 允许加载源的目录白名单。默认只有项目 sources/；前端会把「持久源目录」
@@ -288,11 +304,7 @@ def _load_spider_parallel(path):
     if cls is None:
         raise ValueError('源文件里没找到 Spider 类（也没有实现任何内容方法的类）')
     spider=cls()
-    if hasattr(spider,'init'):
-        try:
-            spider.init('')
-        except TypeError:
-            spider.init()
+    v.init_spider(spider,'')
     spider._vh_base_url=v._base_url_of(spider)
     if len(_FAST_CACHE)>=_FAST_CACHE_MAX:
         try:
@@ -1274,6 +1286,12 @@ def remux_ts_to_mp4(src_path, out_path):
         tracks = _demux_ts(src_path, store)
         video = [t for t in tracks if t["kind"] == "video"]
         if not video or not (video[0].get("avcC") or video[0].get("hvcC")):
+            # 失败不留半成品 remux 产物在缓存目录（删除/孤儿清理的残骸来源）
+            if out_path != src_path:
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
             return {"ok": False, "error": "TS 里没抽到可播视频轨"}
         tracks.sort(key=lambda t: 0 if t["kind"] == "video" else 1)
         size = _mux_mp4(tracks, store, out_path)
@@ -1291,6 +1309,11 @@ def remux_ts_to_mp4(src_path, out_path):
                 "videoFrames": len(v["samples"]), "videoDuration": track_dur(v),
                 "audioDuration": track_dur(audio[0]) if audio else 0}
     except Exception as exc:
+        if out_path != src_path:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
         return {"ok": False, "error": "TS 换封装失败：%s" % str(exc)[:160]}
     finally:
         store.close()
@@ -1442,6 +1465,11 @@ def repair_mp4_seek(path):
         os.replace(out, path)
         return {"ok": True, "size": size}
     except Exception as exc:
+        # 失败不留 .seekfix.mp4 半成品（原文件未被替换，仍可播）
+        try:
+            os.remove(path + ".seekfix.mp4")
+        except OSError:
+            pass
         return {"ok": False, "error": "seek 修复失败：%s" % str(exc)[:160]}
 
 

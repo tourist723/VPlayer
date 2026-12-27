@@ -278,6 +278,9 @@ class Spider:
     http = {}
 
     def __init__(self, *args, **kwargs):
+        # 插件生态的服务端形态会以 Spider(t4_api=代理地址) 构造；本工作台
+        # 没有本地媒体代理，记下但不使用，getProxyUrl 仍返回空串（见下）。
+        self.t4_api = kwargs.get('t4_api') or (args[0] if args else '')
         # 子类可能把这些名字定义成只读 property 或方法；只补缺省值，且不覆盖子类定义。
         for name, value in (
             ('webSite', ''),
@@ -398,6 +401,45 @@ class Spider:
     # ---- 常用辅助 ----
     def init(self, extend=''):
         self.extend = extend
+        # 插件生态里 ext 也经 setExtendInfo 注入，两个名字保持同值，
+        # 子类无论读 self.extend 还是 self.extendInfo 都能拿到配置串。
+        self.extendInfo = extend
+
+    def setExtendInfo(self, extend=''):
+        self.extend = extend
+        self.extendInfo = extend
+
+    def html(self, text):
+        """把 HTML 文本解析成可 .xpath() 的元素（插件生态基类工具集之一）。
+
+        优先走 shims/lxml 的 XPath 子集；没有 lxml 时退回 bs4 文档对象
+        （同样挂了 xpath 方法）。解析失败返回空文档桩，不抛错。
+        """
+        if isinstance(text, (bytes, bytearray)):
+            text = bytes(text).decode('utf-8', 'replace')
+        try:
+            from lxml import etree
+            return etree.HTML(text or '')
+        except Exception:
+            pass
+        try:
+            from bs4 import BeautifulSoup
+            return BeautifulSoup(text or '', 'html.parser')
+        except Exception:
+            return _CompatStub()
+
+    def regStr(self, reg, src, group=1):
+        """正则取组：插件里常见的 regStr(正则, 文本) 写法，取不到返回 ''。"""
+        try:
+            m = re.search(reg, src or '', re.S)
+            return m.group(group) if m else ''
+        except Exception:
+            return ''
+
+    def cleanText(self, text):
+        """去标签 + 压缩空白，插件清洗标题/简介时常用。"""
+        text = re.sub(r'<[^>]+>', ' ', str(text or ''))
+        return re.sub(r'\s+', ' ', text).strip()
 
     def getName(self):
         return 'Spider'
@@ -495,7 +537,9 @@ class Spider:
     def liveContent(self, url=''):
         return {'class': [], 'list': []}
 
-    def action(self, action=''):
+    def action(self, action='', value=None):
+        # 插件生态的交互通道是 action(动作, 用户输入) 两参；本工作台暂无
+        # 对应 UI 入口，基类只保证签名可调用，子类覆盖也不会因参数个数崩。
         return {}
 
     def isVideoFormat(self, url):
@@ -505,10 +549,17 @@ class Spider:
         return True
 
     def localProxy(self, param):
-        pass
+        # 生态约定返回 [状态码, content_type, 内容] 三元组；本工作台不提供
+        # 本地代理服务，基类返回 404 三元组，子类覆盖的代理逻辑不会被宿主调用
+        # （依赖代理封面/播放的插件会降级，见兼容评估）。
+        return [404, 'text/plain', '']
 
     def destroy(self):
         pass
+
+    def close(self):
+        # 服务端形态回收实例时调 close()，与 destroy 同义。
+        self.destroy()
 
     # ---- 短名别名 ----
     def home(self, filter=False):

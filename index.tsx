@@ -5,7 +5,9 @@ import {MusicView} from './music_view'
 import {exportMusicSources,importMusicSources} from './music'
 import {call,importSource,importSources,fetchUrl,fetchMany,nativeFetchRaw,nativeFetchAvailable,httpHeaders,searchMany,threadStats,lastSearchChannel,lastBatchStats,builtIn,Source,SourceError,setSourceDir,sourcePath,checkSources} from './bridge'
 import {expandCmsSources,directoryItems,extractDirectoryTargets,subscriptionChildren,SUB_FILE_RE,cmsMetaFromBody,cmsRequest,isCmsFallback,CmsMeta} from './cms'
-import {epGrid,lineLabel,epLabels,normName,fingerprint,planBatch,dedupeExisting,baseNameOf,planOrphanAdoption,pruneInflatedIndex,isGeneratedImportFile,buildShareBundle,isShareBundle,shareBundleEntries,planShareFiles,buildBackup,parseBackup,backupCounts,mergeSiteList,mergeLivePlaylists,mergePikpakFavs,extractSourceSite,cleanSiteUrl,SourceSite,NEW_APP_DIR,LEGACY_APP_DIRS,LEGACY_STORAGE_KEYS,planDirMigration,summarizeMigration,planStorageKeyMigration,parseLivePlaylist,parseLiveJson,isLivePlaylistText,livePlaylistRefs,liveGroups,liveChannelKey,LiveChannel,normKeeperSetting,planKeeper,fallbackKeeper,isBkDenied,shouldTouchBk,pipRestartDelayMs,keeperStatusText,nextInlineLevel,inlineFrame,isUserClose,KeeperSetting,KeeperUiState,InlineLevel,KEEPALIVE_MP4_B64,KEEPALIVE_MP4_SIZE} from './share'
+import {epGrid,lineLabel,epLabels,normName,fingerprint,planBatch,
+classifySource,dedupeExisting,baseNameOf,planOrphanAdoption,pruneInflatedIndex,isGeneratedImportFile,buildShareBundle,isShareBundle,shareBundleEntries,planShareFiles,buildBackup,parseBackup,backupCounts,mergeSiteList,mergeLivePlaylists,mergePikpakFavs,extractSourceSite,cleanSiteUrl,SourceSite,NEW_APP_DIR,LEGACY_APP_DIRS,LEGACY_STORAGE_KEYS,planDirMigration,
+summarizeMigration,planStorageKeyMigration,parseLivePlaylist,parseLiveJson,isLivePlaylistText,sourceCodeExt,deepTextShape,livePlaylistRefs,liveGroups,liveChannelKey,LiveChannel,normKeeperSetting,planKeeper,fallbackKeeper,isBkDenied,shouldTouchBk,pipRestartDelayMs,keeperStatusText,nextInlineLevel,inlineFrame,isUserClose,KeeperSetting,KeeperUiState,InlineLevel,KEEPALIVE_MP4_B64,KEEPALIVE_MP4_SIZE} from './share'
 import {sanitizePikPakFavList} from './pikpak_cache'
 // controller 模式（官方 3.2.2 文档默认推荐写法）：
 // 按钮同一行：上一集 / 下一集 / 换源 / 收藏追剧 / 收起。
@@ -48,7 +50,7 @@ const GS_KEEP=3
 // searchable: undefined=未探测, true=已确认可搜, false=已确认不可搜（连续2次失败才标记）。
 // failCount: 累计失败次数，偶发网络抖动不立即标记，避免误杀正常源。
 // 版本标记：关于页显示、能力标记迁移都以它为准（每次发版只改这一处）。
-const VER='1.1.0'
+const VER='1.1.1'
 // 发布开关：true 时界面与日志会在版本号前加「测试版」前缀（留给后续候选版）；
 // 正式版为 false，界面只显示干净版本号，别处一行都不用改。
 // 注意 VER 本身不要带中文：它还当源能力缓存的版本号用（capsVer），带前缀会让所有源重算一遍。
@@ -1088,9 +1090,31 @@ const cmsEntry=s?.cms??((String(s?.type??'')==='cms'&&s?.url)?s:null)
 const body=s?.rule?JSON.stringify(s.rule,null,2):cmsEntry?JSON.stringify({sources:[cmsEntry]},null,2):String(s?.raw||'')
 return {name,body,ext:'json'}
 }
- // 导入结果的统一文案：新增 X 个、更新 Y 个、跳过 Z 个重复。
-function importSummary(st:{added:number,updated:number,skipped:number}):string{
-return '新增 '+String(st.added)+' 个源'+(st.updated?'、更新 '+String(st.updated)+' 个同名源':'')+(st.skipped?'、跳过 '+String(st.skipped)+' 个重复':'')
+ // 导入结果的统一文案：分类计数对上总账——成功（新增+更新）/重复（同名同内容+
+ // 同批重复）/重复新版已更新/旧版不覆盖/损坏/缺少支持，用户能判断 200 进 100
+ // 是重复多、还是源坏了、还是缺 shim。
+function importSummary(st:any):string{
+let out='新增 '+String(st.added)+' 个源'
+if(st.updated)out+='、重复新版已更新 '+String(st.updated)+' 个'
+const dup=(st.dupSame||0)+(st.dupBatch||0)
+if(dup)out+='、重复跳过 '+String(dup)+' 个'
+if(st.dupOlder)out+='、旧版不覆盖 '+String(st.dupOlder)+' 个'
+if(!dup&&!st.dupOlder&&st.skipped)out+='、跳过 '+String(st.skipped)+' 个'
+if(st.broken&&st.broken.length)out+='、损坏 '+String(st.broken.length)+' 个'
+if(st.unsupported&&st.unsupported.length)out+='、缺少支持 '+String(st.unsupported.length)+' 个'
+return out
+}
+// 损坏/缺少支持的明细进诊断日志（名称+原因，封顶 20 条防刷屏；缺的模块汇总计数）。
+function importDiagDetail(st:any){
+const cap=(list:any[])=>list.slice(0,20).map((x:any)=>x.name+'（'+x.reason+'）').join('；')+(list.length>20?'；等 '+String(list.length)+' 个':'')
+if(st.broken&&st.broken.length)pushDiag('导入完成：损坏源 '+String(st.broken.length)+' 个：'+cap(st.broken))
+if(st.unsupported&&st.unsupported.length){
+const cnt:any={}
+for(const x of st.unsupported)for(const m of (x.missing||[]))cnt[m]=(cnt[m]||0)+1
+const mods=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]).map(m=>m+'×'+String(cnt[m])).join('、')
+pushDiag('导入完成：缺少支持源 '+String(st.unsupported.length)+' 个，缺 '+mods+'：'+cap(st.unsupported))
+}
+if(st.olderNames&&st.olderNames.length)pushDiag('导入完成：旧版不覆盖 '+String(st.olderNames.length)+' 个（库里版本更新）：'+st.olderNames.slice(0,20).join('；'))
 }
  // 链接抓取超时自动重试一次并放宽到 30 秒：真机上同一链接 15 秒超时、
  // 手动重试就成功（出口到托管站慢），不该让用户自己再点一遍。
@@ -1186,7 +1210,11 @@ for(const u of urls){
 setProgressLabel('读取 '+u)
 let text=''
 try{text=await fetchUrlRetry(u,15000)}catch(e){readFail++;pushDiag('抓取失败：'+u+'（'+String(e).slice(0,60)+'）');continue}
-if(isLivePlaylistText(text)){liveTotal+=await importLiveText(urlName(u),u,text);continue}
+if(isLivePlaylistText(text)){liveTotal+=await importLiveText(urlName(u),u,text,true);continue}
+ // 链接直接指向 .py/.js 点播源：进源库走导入分类（新增/重复/损坏/缺支持），
+ // 不进直播解析——正文里的 #EXTINF 等模板字符串曾把它误判成直播表刷屏。
+const codeExt=sourceCodeExt(text)
+if(codeExt){singles.push({name:urlName(u),body:text,ext:codeExt});continue}
 if(text.trimStart().startsWith('<')){
 const t=extractDirectoryTargets(text,u)
 pushDiag('目录页：接口 '+String(t.apis.length)+' 个，订阅直链 '+String(t.links.length)+' 个')
@@ -1202,7 +1230,12 @@ t.links.forEach(l=>candidates.push({name:urlName(l),url:l}))
 continue
 }
 const loose=parseJsonLoose(text)
-if(!loose){pushDiag('既不是目录页也不是 JSON：'+u);continue}
+if(!loose){
+ // 地址是 .py/.js 但正文认不出代码结构：仍按点播源落盘，导入分类会报损坏，
+ // 不在这里丢弃、也不拿去当直播解析。
+const urlExt=(u.match(/\.(py|js)(?:[?#]|$)/i)?.[1]??'').toLowerCase()
+if(urlExt){singles.push({name:urlName(u),body:text,ext:urlExt});continue}
+pushDiag('既不是目录页也不是 JSON：'+u);continue}
 if(loose.salvaged)pushDiag('订阅被截断，已抢救完整部分（'+String(text.length)+' 字符）：'+u)
 const parsed:any=loose.value
 if(isShareBundle(parsed)){singles.push(...(shareBundleEntries(parsed)??[]));continue}
@@ -1219,10 +1252,12 @@ if(liveCh.length){liveTotal+=await importLiveChannels(urlName(u),u,liveCh);conti
 pushDiag('这份 JSON 认不出源结构：'+u)
 }
 let added=0,updated=0,skipped=0
+const agg:any={dupSame:0,dupBatch:0,dupOlder:0,broken:[],unsupported:[]}
+const mergeSt=(st:any)=>{added+=st.added;updated+=st.updated;skipped+=st.skipped;agg.dupSame+=st.dupSame||0;agg.dupBatch+=st.dupBatch||0;agg.dupOlder+=st.dupOlder||0;agg.broken.push(...(st.broken||[]));agg.unsupported.push(...(st.unsupported||[]))}
 if(singles.length){
 setProgressLabel('写入 '+String(singles.length)+' 个源…')
 const st=await saveSources(singles,(d,t)=>{setProgress(Math.round((d/Math.max(1,t))*100));setProgressLabel('写入 '+String(d)+'/'+String(t)+' 个源…')})
-added+=st.added;updated+=st.updated;skipped+=st.skipped
+mergeSt(st)
 }
   // 订阅列表：边抓边展开边入库，每批完成就进源库（失败的不再重试）。
 if(candidates.length){
@@ -1238,7 +1273,14 @@ const batch:any[]=[]
 for(let i=0;i<slice.length;i++){
 const body=texts[i]
 if(!body||body.trimStart().startsWith('<'))continue
-if(isLivePlaylistText(body)){liveTotal+=await importLiveText(String(slice[i].name||urlName(slice[i].url)),slice[i].url,body);continue}
+if(isLivePlaylistText(body)){liveTotal+=await importLiveText(String(slice[i].name||urlName(slice[i].url)),slice[i].url,body,true);continue}
+ // 子仓抓到的是 .py/.js 点播源正文：进源库走导入分类，不进直播解析
+ //（曾被正文里的直播模板字符串误判，逐个刷「直播源解析为空」且源被丢弃）。
+const codeExt=sourceCodeExt(body)||((String(slice[i].url).match(/\.(py|js)(?:[?#]|$)/i)?.[1]??'').toLowerCase())
+if(codeExt&&!body.trimStart().startsWith('{')&&!body.trimStart().startsWith('[')){
+const key=String(slice[i].url).toLowerCase()
+if(!seen[key]){seen[key]=true;batch.push({name:urlName(slice[i].url),body,ext:codeExt})}
+continue}
 const loose=parseJsonLoose(body)
 if(!loose)continue
 if(loose.salvaged)pushDiag('子订阅被截断，已抢救完整部分（'+String(body.length)+' 字符）：'+slice[i].url)
@@ -1256,14 +1298,14 @@ batch.push(x)
 }
 if(batch.length){
 const st=await saveSources(batch,(d,t)=>setProgressLabel('展开 '+String(b)+'/'+String(candidates.length)+'（本批写入 '+String(d)+'/'+String(t)+'，已导入 '+String(added)+' 个源）'))
-added+=st.added;updated+=st.updated;skipped+=st.skipped
+mergeSt(st)
 }
 const done=Math.min(b+slice.length,candidates.length)
 setProgress(Math.round((done/candidates.length)*100))
 }
 }
 setProgress(100)
-const summary=importSummary({added,updated,skipped})+(liveTotal?'，直播 '+String(liveTotal)+' 个频道（在「直播」Tab）':'')
+const summary=importSummary({added,updated,skipped,dupSame:agg.dupSame,dupBatch:agg.dupBatch,dupOlder:agg.dupOlder,broken:agg.broken,unsupported:agg.unsupported})+(liveTotal?'，直播 '+String(liveTotal)+' 个频道（在「直播」Tab）':'')
 setProgressLabel('完成：'+summary)
 pushDiag('链接导入：'+String(urls.length)+' 个链接 → '+summary+(readFail?'，'+String(readFail)+' 个抓取失败':''))
 setTimeout(()=>{setProgress(null);setProgressLabel('')},1500)
@@ -1579,8 +1621,8 @@ Storage.remove('seenVer')
  // 重复导入同一个源时不会再往源库多塞一条（以前每次都新增，源库被撑大、
  // 全源搜索把同一个源搜好几遍）。
  // onStep：每写完一小批就回报「已写多少 / 共多少」，导入大订阅时界面才有具体进度。
-const saveSources=async(items:any[],onStep?:(done:number,total:number)=>void):Promise<{added:number,updated:number,skipped:number,files:Source[]}>=>{
-const st:{added:number,updated:number,skipped:number,files:Source[]}={added:0,updated:0,skipped:0,files:[]}
+const saveSources=async(items:any[],onStep?:(done:number,total:number)=>void):Promise<any>=>{
+const st:any={added:0,updated:0,skipped:0,dupSame:0,dupBatch:0,dupOlder:0,broken:[],unsupported:[],olderNames:[],files:[]}
 if(!items?.length)return st
 const incoming=items.map(toEntry).filter(e=>e.name&&e.body.trim())
 const CHUNK=16
@@ -1600,6 +1642,17 @@ for(let b=0;b<incoming.length;b+=CHUNK){
 const slice=incoming.slice(b,b+CHUNK)
 const all=thaw(Storage.get<Source[]>('sources')??[])
 const plans=await planBatch(all,slice,fpOf)
+for(let pi=0;pi<plans.length;pi++){
+const pl=plans[pi]
+if(pl.reason==='same')st.dupSame++
+else if(pl.reason==='same-batch'||pl.reason==='superseded')st.dupBatch++
+else if(pl.reason==='older'){st.dupOlder++;st.olderNames.push(pl.name+'（'+String(pl.detail||'')+'）')}
+if(pl.action!=='skip'){
+const cls=classifySource(pl.name,String(slice[pi]?.ext??'json'),pl.body)
+if(cls.kind==='broken')st.broken.push({name:pl.name,reason:cls.reason})
+else if(cls.kind==='unsupported')st.unsupported.push({name:pl.name,reason:cls.reason,missing:cls.missing})
+}
+}
 const addedRows:Source[]=[]
 const replaced:Array<{oldFile:string,row:Source}>=[]
    // 并行写盘：Scripting 的 writeAsString 是异步的，串行写 500 个会明显变慢。
@@ -1646,6 +1699,7 @@ const names=new Set(st.files.map(f=>f.file))
 const left=tomb.filter(x=>!names.has(x))
 if(left.length!==tomb.length)Storage.set('srcDeleted',left)
 }catch(e){}
+importDiagDetail(st)
 return st
 }
  // 去重不再有独立按钮：导入时 saveSources 已按「同名 + 内容指纹」自动比对，
@@ -1762,24 +1816,30 @@ const msg='直播源导入：'+nm+' '+String(channels.length)+' 个频道、'+St
 setLiveNotice(msg);pushDiag(msg)
 return channels.length
 }
-async function importLiveText(name:string,source:string,text:string):Promise<number>{
+ // quiet：批量路径（合集 lives 引用、订阅展开、混选文件）解析为空只计数、
+ // 由调用方汇总记一条，不逐个刷屏；用户在直播 Tab 明确导入单份时才逐个记。
+async function importLiveText(name:string,source:string,text:string,quiet?:boolean):Promise<number>{
 let channels=parseLivePlaylist(text)
 if(!channels.length){
 const loose=parseJsonLoose(text)
 if(loose)channels=parseLiveJson(loose.value)
 }
-if(!channels.length){pushDiag('直播源解析为空：'+name+'（不是 m3u/txt 频道表，也不是 JSON 频道数组）');return 0}
+if(!channels.length){if(!quiet)pushDiag('直播源解析为空：'+name+'（不是 m3u/txt 频道表，也不是 JSON 频道数组）');return 0}
 return importLiveChannels(name,source,channels)
 }
- // 合集 JSON 里的 lives 引用：逐个抓取播放列表入库，失败单独记日志不拖垮站点导入。
+ // 合集 JSON 里的 lives 引用：逐个抓取播放列表入库，失败不拖垮站点导入。
+ // 引用指向的未必真是频道表（也可能是点播配置/插件），解析为空只汇总计数，
+ // 不逐份刷「直播源解析为空」。
 async function importLiveRefs(refs:Array<{name:string,url:string}>):Promise<number>{
-let total=0
+let total=0,empty=0,failed=0
 for(const ref of refs){
 try{
 const text=await fetchUrlRetry(ref.url,15000)
-total+=await importLiveText(ref.name||urlName(ref.url),ref.url,text)
-}catch(e){pushDiag('直播源抓取失败：'+ref.url+'（'+String(e).slice(0,80)+'）')}
+const n=await importLiveText(ref.name||urlName(ref.url),ref.url,text,true)
+if(n)total+=n;else empty++
+}catch(e){failed++}
 }
+if(empty||failed)pushDiag('直播引用 '+String(refs.length)+' 份：'+String(total)+' 个频道入库'+(empty?'，'+String(empty)+' 份解析为空已跳过':'')+(failed?'，'+String(failed)+' 份抓取失败':''))
 return total
 }
 async function importLiveFromLinks(links:string[]){
@@ -4511,10 +4571,46 @@ let jsonFiles=0
 let jsonEntryCount=0
 let expanded=0
 let liveTotal=0
+let liveEmpty=0
+let stubTotal=0
+let decodedTotal=0
+const shapeCnt:any={}
+ // 非源形态的脱敏样本（每种形态最多留 3 个特征串，不含原文/文件名），
+ // diag 里回答「未导入的到底是什么」。
+const shapeSamples:any={}
 for(const f of picked){
-if(/\.(m3u8?|txt)$/i.test(f.name)||isLivePlaylistText(f.body)){
+ // 内容形态优先、扩展名兜底：转发的 .py 脚本常被 iOS 存成「文本 N.txt」，
+ // 只按扩展名分流会把点播代码拖进直播解析、解析为空整批跳过。
+ // 深层识别（deepTextShape）：附件消息存根优先判定（只有标题/日期/⬇️
+ // 附件名、没有脚本本体，不是加密串）；整份 base64/hex/urlencode 编码、
+ // 代码块、注释/内嵌 JSON 解码提取后是 py/js/json/live 的照常导入，
+ // body 用解码正文；配置串/说明文等明确分类计数、不静默丢弃。
+const deep=deepTextShape(f.body)
+const shape=deep.shape
+shapeCnt[shape]=(shapeCnt[shape]||0)+1
+const base=f.name.replace(/\.(m3u8?|txt|py|js|json)$/i,'')||f.name
+let nonSource=false
+if(shape==='msg-stub'){
+stubTotal++
+}else if(deep.ext==='py'||deep.ext==='js'){
+if(deep.via)decodedTotal++
+entries.push({name:base,ext:deep.ext,body:deep.body})
+}else if(deep.ext==='json'){
+jsonFiles++
+if(deep.via)decodedTotal++
+setProgressLabel('展开 JSON 订阅（'+f.name+'）…')
+const list=await jsonEntries(f.name,deep.body)
+jsonEntryCount+=list.length
+if(list.length>1)expanded+=list.length
+entries.push(...list)
+}else if(shape==='live'||shape==='b64-live'||shape==='hex-live'||shape==='urlencoded-live'||(shape==='urls'&&/\.(m3u8?|txt)$/i.test(f.name))){
+if(deep.via)decodedTotal++
 setProgressLabel('导入直播源（'+f.name+'）…')
-liveTotal+=await importLiveText(f.name.replace(/\.(m3u8?|txt)$/i,'')||'直播源','',f.body)
+const n=await importLiveText(base||'直播源','',deep.body||f.body,true)
+if(n)liveTotal+=n;else{liveEmpty++;nonSource=true}
+}else if(/\.(py|js)$/i.test(f.name)){
+ // 扩展名兜底：内容认不出结构也按代码落盘，导入分类会报损坏/缺支持。
+entries.push({name:base,ext:(f.name.match(/\.(py|js)$/i)?.[1]??'py').toLowerCase(),body:f.body})
 }else if(/\.json$/i.test(f.name)){
 jsonFiles++
 setProgressLabel('展开 JSON 订阅（'+f.name+'）…')
@@ -4522,7 +4618,11 @@ const list=await jsonEntries(f.name,f.body)
 jsonEntryCount+=list.length
 if(list.length>1)expanded+=list.length
 entries.push(...list)
-}else entries.push(f)
+}else{liveEmpty++;nonSource=true}
+if(nonSource){
+const arr=shapeSamples[shape]??(shapeSamples[shape]=[])
+if(arr.length<3)arr.push((deep.detail?deep.detail+'；':'')+deep.sample)
+}
 }
 setProgressLabel('比对并写入 '+String(entries.length)+' 个源…')
 const st=entries.length?await saveSources(entries,(d,t)=>{setProgress(Math.round((d/Math.max(1,t))*100));setProgressLabel('比对并写入 '+String(d)+'/'+String(t)+' 个源…')}):{added:0,updated:0,skipped:0,files:[] as Source[]}
@@ -4531,6 +4631,13 @@ setProgressLabel('完成：'+importSummary(st)+(liveTotal?'，直播 '+String(li
 if(st.files.length)setSource(st.files[st.files.length-1])
 setTimeout(()=>{setProgress(null);setProgressLabel('')},1500)
 pushDiag('导入完成：'+importSummary(st)+(liveTotal?'，直播 '+String(liveTotal)+' 个频道':''))
+// 对账：选中文件总数 = 形态分布之和；代码/JSON 进源库分类计数，
+ // 存根/配置/说明等非源形态单独计数，选中份数一份不少能对上。
+pushDiag('导入对账：共选 '+String(picked.length)+' 份文件，形态分布 '+Object.keys(shapeCnt).map(k=>k+' '+String(shapeCnt[k])).join('、')+'；进源库比对 '+String(entries.length)+' 个条目')
+if(stubTotal)pushDiag('消息存根 '+String(stubTotal)+' 份未导入：只是附件消息文本（标题+日期+⬇️ 附件文件名），不是脚本本体，也不是加密/base64；请下载附件本体（.py 等文件）后再导入')
+if(decodedTotal)pushDiag('编码/提取文本 '+String(decodedTotal)+' 份已解码导入（base64/hex/urlencode/代码块/注释或内嵌 JSON，形态见对账行）')
+if(liveEmpty)pushDiag('非源文本 '+String(liveEmpty)+' 份未导入（配置串/说明文/链接清单等，形态见对账行）')
+for(const k of Object.keys(shapeSamples))pushDiag('非源样本形态 '+k+'×'+String(shapeCnt[k]||0)+'（脱敏特征，不含原文：'+shapeSamples[k].join(' ｜ ')+'）')
 pushDiag('源已就绪，可直接浏览首页或搜索')
 if(jsonFiles)pushDiag('JSON 订阅：'+String(jsonFiles)+' 份文件解析出 '+String(jsonEntryCount)+' 个条目'+(expanded?'（展开为 '+String(expanded)+' 个源）':''))
 }

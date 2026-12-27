@@ -16,7 +16,7 @@
 // 数据目录 Documents/VPlayer/pikpak/，Storage 键 vpPikpak*。
 import {fetch as scriptingFetch,Path} from 'scripting'
 import {verifyCacheFile,remuxTsCache,repairMp4Seek} from './bridge'
-import {md5Hex as pureMd5Hex,PikPakCacheEntry,VerifyVerdict,baseCacheKey,migrateLegacyCacheIndex,judgeMp4,parseContentRange,pikpakCacheTotalBytes,probeHead,headHex,plan416Recovery,progressFraction,resumeOffsetFor,sanitizePikPakCacheIndex,upsertPikPakCacheEntry,verifyCacheBytes,verifyDownloadedSize,PIKPAK_REFERER,PIKPAK_UA,genDeviceId} from './pikpak_cache'
+import {md5Hex as pureMd5Hex,PikPakCacheEntry,VerifyVerdict,baseCacheKey,cacheDeletePartition,cacheOtherChainPartition,cacheSiblingPaths,planOrphanCacheFiles,migrateLegacyCacheIndex,judgeMp4,parseContentRange,pikpakCacheTotalBytes,probeHead,headHex,plan416Recovery,progressFraction,resumeOffsetFor,sanitizePikPakCacheIndex,upsertPikPakCacheEntry,verifyCacheBytes,verifyDownloadedSize,PIKPAK_REFERER,PIKPAK_UA,genDeviceId} from './pikpak_cache'
 // __SEGMENT_BEGIN__
 // 背景（真机证据）：某文件总大小 507,629,459，整段下载每次精确停在
 // 310,653,483 字节，刷新直链后从该偏移续传必 HTTP 416。同一字节点
@@ -255,11 +255,125 @@ return id;
 }
 // ---------- 缓存目录与索引 ----------
 export async function pikpakCacheDir(): Promise<string> {
-const FM = G.FileManager;
-const docs = String(FM.documentsDirectory || "");
-const dir = Path.join(docs, "VPlayer", "pikpak", "cache");
-await FM.createDirectory(dir, true);
+const dir = cacheDirPathSync();
+await G.FileManager.createDirectory(dir, true);
 return dir;
+}
+function cacheDirPathSync(): string {
+const docs = String(G.FileManager.documentsDirectory || "");
+return Path.join(docs, "VPlayer", "pikpak", "cache");
+}
+// 正在下载/校验/remux/抽帧的文件名登记表（引用计数）：孤儿清理与
+// 缓存统计都不许碰它们。下载落盘前先登记，登记晚了清理可能把
+// 刚创建、索引还没登记的半截文件当孤儿删掉。
+const inFlightCacheNames = new Map<string, number>();
+function cacheNameOf(path: string): string {
+const parts = String(path || "").split("/");
+return parts[parts.length - 1] || "";
+}
+function protectCacheNames(paths: string[]): () => void {
+const names = (paths || []).map(cacheNameOf).filter(Boolean);
+for (const n of names) inFlightCacheNames.set(n, (inFlightCacheNames.get(n) || 0) + 1);
+let released = false;
+return () => {
+if (released) return;
+released = true;
+for (const n of names) {
+const left = (inFlightCacheNames.get(n) || 0) - 1;
+if (left > 0) inFlightCacheNames.set(n, left); else inFlightCacheNames.delete(n);
+}
+};
+}
+function protectedCacheNames(): string[] {
+return Array.from(inFlightCacheNames.keys());
+}
+function isProtectedCacheName(path: string): boolean {
+return inFlightCacheNames.has(cacheNameOf(path));
+}
+// 一条索引条目在缓存目录里的全部文件：登记路径的兄弟组（TS 源/
+// remux/samples/seekfix）、登记封面、按 key 推导的封面与落盘名
+// （含旧版无链 key 的落盘名）。删除只删登记路径必然漏文件。
+function cacheEntryFilePaths(entry: PikPakCacheEntry): string[] {
+const dir = cacheDirPathSync();
+const out: string[] = [];
+const add = (p: string) => { if (p && out.indexOf(p) < 0) out.push(p); };
+for (const p of cacheSiblingPaths(entry.path || "")) add(p);
+if (entry.cover) add(entry.cover);
+for (const key of [entry.key, baseCacheKey(entry.key)]) {
+if (!key) continue;
+add(Path.join(dir, pureMd5Hex(key).slice(0, 24) + ".cover.jpg"));
+for (const p of cacheSiblingPaths(Path.join(dir, cacheFileName(key, entry.name || ""))))
+add(p);
+}
+return out;
+}
+function referencedCacheNames(list: PikPakCacheEntry[]): string[] {
+const out: string[] = [];
+for (const e of list || []) {
+if (e.path) out.push(e.path);
+if (e.cover) out.push(e.cover);
+}
+return out;
+}
+// 删条目文件整组；仍被保留条目引用的同名文件不删（多条目可能
+// 共用同一路径）。respectProtected 时在途文件跳过（自动清理用），
+// 用户明确删除时不跳过（界面已先取消并等任务收尾）。
+async function removeCacheEntryFiles(entries: PikPakCacheEntry[],
+keepList: PikPakCacheEntry[], respectProtected: boolean): Promise<number> {
+const keepNames = new Set<string>();
+for (const e of keepList || [])
+for (const p of cacheEntryFilePaths(e)) keepNames.add(cacheNameOf(p));
+let removed = 0;
+for (const entry of entries || [])
+for (const path of cacheEntryFilePaths(entry)) {
+const name = cacheNameOf(path);
+if (!name || keepNames.has(name)) continue;
+if (respectProtected && isProtectedCacheName(path)) continue;
+if (await fileExists(path)) { await removeQuiet(path); removed++; }
+}
+return removed;
+}
+// 某条链成功后清同视频其它链条目+文件；在途的其它链先保留，
+// 等它收尾时自己的成功/删除路径再处理，不中途抽文件。
+async function pruneOtherCacheChains(keepKey: string): Promise<void> {
+const part = cacheOtherChainPartition(loadPikPakCacheIndex(), keepKey);
+const hit = part.hit.filter((e) => !isProtectedCacheName(e.path));
+if (!hit.length) return;
+const keep = part.keep.concat(part.hit.filter((e) => hit.indexOf(e) < 0));
+savePikPakCacheIndex(keep);
+await removeCacheEntryFiles(hit, keep, true);
+}
+let orphanSweepRunning = false;
+// 孤儿清理：打开缓存管理时扫一遍缓存目录，删无索引引用、非在途、
+// 且文件名形态属本脚本的文件（已删视频的残留封面/remux 临时等）。
+// 每删一个前复查索引与在途表，计划后新登记/新开下载的不删。
+export async function cleanupPikPakCacheOrphans(
+diag: (text: string) => void = () => {}): Promise<number> {
+if (orphanSweepRunning) return 0;
+orphanSweepRunning = true;
+try {
+const dir = await pikpakCacheDir();
+let raw: any = null;
+try { raw = await G.FileManager.readDirectory(dir); } catch (e) { return 0; }
+if (!Array.isArray(raw)) return 0;
+const names = raw.map((n: any) =>
+String(typeof n === "string" ? n : (n && n.name) || "")).filter(Boolean);
+const plan = planOrphanCacheFiles(names,
+referencedCacheNames(loadPikPakCacheIndex()), protectedCacheNames());
+let removed = 0;
+for (const name of plan) {
+const still = planOrphanCacheFiles([name],
+referencedCacheNames(loadPikPakCacheIndex()), protectedCacheNames());
+if (!still.length) continue;
+const path = Path.join(dir, name);
+if (await fileExists(path)) { await removeQuiet(path); removed++; }
+}
+if (removed > 0)
+diag("PikPak 缓存孤儿清理：删除 " + removed + " 个无索引引用的残留文件。");
+return removed;
+} finally {
+orphanSweepRunning = false;
+}
 }
 const CACHE_INDEX_KEY = "vpPikpakCacheIndex";
 const droppedLegacyPaths = new Set<string>();
@@ -270,11 +384,9 @@ const changed =
 mig.dropped.length > 0 || mig.list.some((e, i) => !raw[i] || e.key !== raw[i].key);
 if (changed) {
 savePikPakCacheIndex(mig.list);
-for (const e of mig.dropped)
-if (!droppedLegacyPaths.has(e.path)) {
-droppedLegacyPaths.add(e.path);
-void removeQuiet(e.path);
-}
+const fresh = mig.dropped.filter((e) => !droppedLegacyPaths.has(e.path));
+for (const e of fresh) droppedLegacyPaths.add(e.path);
+if (fresh.length) void removeCacheEntryFiles(fresh, mig.list, true);
 }
 return mig.list;
 }
@@ -330,8 +442,20 @@ const bytes = data && typeof data.toUint8Array === "function" ? data.toUint8Arra
 if (!bytes || !bytes.length) throw new Error("抽帧 JPEG 编码为空");
 const coverPath = Path.join(await pikpakCacheDir(),
 pureMd5Hex(entry.key).slice(0, 24) + ".cover.jpg");
+// 抽帧是异步的：期间用户可能已删除该缓存。写盘前复查索引，
+// 条目没了就别把封面写回去（已删视频在文件夹里留残骸的来源之一）。
+if (!loadPikPakCacheIndex().some((e) => e.key === entry.key)) return "";
+const releaseCover = protectCacheNames([coverPath]);
+try {
 await G.FileManager.writeAsBytes(coverPath, new Uint8Array(bytes));
-updatePikPakCacheCover(entry.key, coverPath);
+if (!updatePikPakCacheCover(entry.key, coverPath)) {
+// 写盘期间被删：刚写的封面立刻清掉，不等孤儿清理。
+await removeQuiet(coverPath);
+return "";
+}
+} finally {
+releaseCover();
+}
 diag("PikPak 本地抽帧封面完成：" + (entry.name || entry.key) + "，取帧 " +
 Math.round(at) + " 秒。");
 return coverPath;
@@ -362,6 +486,11 @@ try { return !!(await G.FileManager.exists(path)); } catch (e) { return false; }
 }
 async function removeQuiet(path: string): Promise<void> {
 try { if (await G.FileManager.exists(path)) await G.FileManager.remove(path); } catch (e) {}
+}
+// 整组删兄弟文件（源/remux/samples/seekfix）；remux 成功后只删
+// TS 源那种保留产物的场景不要用这个，仍用 removeQuiet 单删。
+async function removeCacheSiblings(path: string): Promise<void> {
+for (const p of cacheSiblingPaths(path)) await removeQuiet(p);
 }
 // 实际落盘大小：续传偏移与登记大小都以它为准，不认登记/进度值。
 export async function pikpakActualFileSize(path: string): Promise<number> {
@@ -456,10 +585,28 @@ return null;
 }
 export async function getCompletePikPakCache(key: string, fileName: string, expectedSize: number,
 expectedDuration = 0, diag: (text: string) => void = () => {}): Promise<PikPakCacheEntry | null> {
+// 校验/remux/seek 修复期间登记在途，孤儿清理与统计不许碰这组文件。
+const known = loadPikPakCacheIndex().find((e) => e.key === key) || null;
+const release = protectCacheNames(known ? cacheEntryFilePaths(known) : []);
+try {
+const hit = await getCompletePikPakCacheInner(key, fileName, expectedSize,
+expectedDuration, diag);
+// 已有完整链可用，同视频其它链的半截/旧文件顺手清掉，不留残骸。
+if (hit) await pruneOtherCacheChains(hit.key);
+return hit;
+} finally {
+release();
+}
+}
+async function getCompletePikPakCacheInner(key: string, fileName: string, expectedSize: number,
+expectedDuration = 0, diag: (text: string) => void = () => {}): Promise<PikPakCacheEntry | null> {
 const entry = loadPikPakCacheIndex().find((e) => e.key === key) || null;
 if (!entry || !entry.complete) return null;
 if (!(await fileExists(entry.path))) {
-savePikPakCacheIndex(loadPikPakCacheIndex().filter((e) => e.key !== key));
+const keep = loadPikPakCacheIndex().filter((e) => e.key !== key);
+savePikPakCacheIndex(keep);
+// 文件没了封面/兄弟文件还在，一并清，不留孤儿。
+await removeCacheEntryFiles([entry], keep, false);
 return null;
 }
 const expected = (entry.container === "ts-remux" || entry.container === "ts-remux3") ? entry.size
@@ -467,8 +614,9 @@ const expected = (entry.container === "ts-remux" || entry.container === "ts-remu
 const verdict = await verifyPikPakCacheFile(entry.path, fileName || entry.name, expected, expectedDuration || entry.duration || 0);
 if (!verdict.ok) {
 if (verdict.badHead || verdict.preview || verdict.codecUnsupported || (expected > 0 && verdict.size >= expected)) {
-await removeQuiet(entry.path);
-savePikPakCacheIndex(loadPikPakCacheIndex().filter((e) => e.key !== key));
+const keep = loadPikPakCacheIndex().filter((e) => e.key !== key);
+savePikPakCacheIndex(keep);
+await removeCacheEntryFiles([entry], keep, false);
 return null;
 }
 savePikPakCacheIndex(
@@ -718,7 +866,7 @@ throw err;
 }
 let completed = resumeFrom;
 if (resumeFrom > 0 && status === 200) {
-await removeQuiet(destination);
+await removeCacheSiblings(destination);
 completed = 0;
 }
 const lengthHeader =
@@ -767,7 +915,7 @@ try {
 assertHead(fileName, head);
 } catch (e) {
 try { await reader.cancel(); } catch (e2) {}
-await removeQuiet(destination);
+await removeCacheSiblings(destination);
 throw e;
 }
 headChecked = true;
@@ -890,11 +1038,28 @@ throw e;
 clearInterval(timer);
 }
 }
-export async function downloadPikPakCached(opts: { key: string; url: string; fileName: string;
+export type PikPakDownloadOpts = { key: string; url: string; fileName: string;
 expectedSize: number; resume?: { shareId: string; fileId: string; parentId: string; passCode: string };
 onProgress: (p: PikPakDownloadProgress) => void; token: PikPakCancelToken;
 refreshUrl?: () => Promise<string>; diag?: (text: string) => void; chainQuality?: string;
-chainId?: string; expectedDuration?: number; retried?: boolean; forceStream?: boolean; thumb?: string }): Promise<string> {
+chainId?: string; expectedDuration?: number; retried?: boolean; forceStream?: boolean; thumb?: string };
+export async function downloadPikPakCached(opts: PikPakDownloadOpts): Promise<string> {
+// 落盘前先登记在途文件名（含推导落盘名与已有条目路径）：孤儿
+// 清理/统计在这期间不许碰。成功后清同视频其它链残骸再返回。
+const existing = peekPikPakCache(opts.key);
+const release = protectCacheNames([
+existing ? existing.path : "", existing ? existing.cover || "" : "",
+Path.join(cacheDirPathSync(), cacheFileName(opts.key, opts.fileName)),
+]);
+try {
+const path = await downloadPikPakCachedInner(opts);
+await pruneOtherCacheChains(opts.key);
+return path;
+} finally {
+release();
+}
+}
+async function downloadPikPakCachedInner(opts: PikPakDownloadOpts): Promise<string> {
 const hit = await getCompletePikPakCache(opts.key, opts.fileName, opts.expectedSize, opts.expectedDuration || 0);
 if (hit) {
 opts.onProgress({ fraction: 1, completedBytes: hit.size, totalBytes: hit.size || null, resumedBytes: hit.size });
@@ -916,8 +1081,10 @@ parentId: opts.resume?.parentId || "", passCode: opts.resume?.passCode || "", ch
 thumb: opts.thumb || (existing && existing.thumb) || "", cover: (existing && existing.cover) || "",
 });
 const invalidate = async () => {
-await removeQuiet(destination);
+// 失效整组删（源/remux/临时）；封面先留着供同链重试复用，
+// 最终放弃时由删除/孤儿清理收尾，不在这里误删后留坏封面路径。
 savePikPakCacheIndex(loadPikPakCacheIndex().filter((e) => e.key !== opts.key));
+await removeCacheSiblings(destination);
 };
 const retryFresh = async (): Promise<string> => {
 let freshUrl = opts.url;
@@ -1060,7 +1227,7 @@ if (
 resumeFrom > 0 &&
 (resumeFrom < 16 || (await localHeadBad(destination, opts.fileName)))
 ) {
-await removeQuiet(destination);
+await removeCacheSiblings(destination);
 resumeFrom = 0;
 }
 lastCompleted = resumeFrom;
@@ -1142,20 +1309,25 @@ throw err;
 export async function pikpakCacheStats(): Promise<{ count: number; completeCount: number; bytes: number }> {
 const list = loadPikPakCacheIndex();
 const alive: PikPakCacheEntry[] = [];
+const dropped: PikPakCacheEntry[] = [];
 for (const e of list) {
-if (!(await fileExists(e.path))) continue;
+// 在途条目（下载/remux/校验中）不校验不删除：文件正被写，
+// 此刻校验不过或路径暂时不存在都不代表缓存失效。
+if (isProtectedCacheName(e.path)) { alive.push(e); continue; }
+if (!(await fileExists(e.path))) { dropped.push(e); continue; }
 if (e.complete) {
 try {
 const v = await verifyPikPakCacheFile(e.path, e.name, (e.container === "ts-remux" || e.container === "ts-remux3") ? e.size : e.expected || 0, e.duration || 0);
-if (!v.ok) {
-await removeQuiet(e.path);
-continue;
-}
+if (!v.ok) { dropped.push(e); continue; }
 } catch (err) {}
 }
 alive.push(e);
 }
-if (alive.length !== list.length) savePikPakCacheIndex(alive);
+if (dropped.length) {
+savePikPakCacheIndex(alive);
+// 失效条目整组删（封面/兄弟文件），不只删登记路径留残骸。
+await removeCacheEntryFiles(dropped, alive, true);
+}
 return {
 count: alive.length,
 completeCount: alive.filter((e) => e.complete).length,
@@ -1164,14 +1336,18 @@ bytes: pikpakCacheTotalBytes(alive),
 }
 export async function clearPikPakCache(): Promise<number> {
 const list = loadPikPakCacheIndex();
-let removed = 0;
-for (const e of list) { if (await fileExists(e.path)) { await removeQuiet(e.path); removed++; } if (e.cover) await removeQuiet(e.cover); }
+// 先清索引再删文件：期间异步抽帧/补查复查索引失败，不会把
+// 封面/缩略图写回已清理的条目。最后扫一遍孤儿（在途文件保留）。
 savePikPakCacheIndex([]);
+let removed = await removeCacheEntryFiles(list, [], false);
+removed += await cleanupPikPakCacheOrphans();
 return removed;
 }
-export async function removePikPakCacheEntry(key: string): Promise<void> {
-const list = loadPikPakCacheIndex();
-const hit = list.filter((e) => e.key === key || baseCacheKey(e.key) === key);
-for (const e of hit) { await removeQuiet(e.path); if (e.cover) await removeQuiet(e.cover); }
-savePikPakCacheIndex(list.filter((e) => hit.indexOf(e) < 0));
+// 删除一个视频的全部链条目与文件整组（key 传链 key 或 base key
+// 都一样）。调用方若有同视频任务在跑，须先取消并等其收尾，
+// 否则任务收尾登记半截会把条目写回来（界面删除路径已处理）。
+export async function removePikPakCacheEntry(key: string): Promise<number> {
+const part = cacheDeletePartition(loadPikPakCacheIndex(), key);
+savePikPakCacheIndex(part.keep);
+return removeCacheEntryFiles(part.hit, part.keep, false);
 }

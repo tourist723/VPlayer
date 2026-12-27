@@ -137,7 +137,7 @@ check('内置示例源：离线、无真实站点', () => {
 })
 
 check('版本与文档口径一致', () => {
-  must(/const VER='1\.1\.0'/.test(index), 'VER 不是 1.1.0')
+  must(/const VER='1\.1\.1'/.test(index), 'VER 不是 1.1.1')
   must(/const BETA=false/.test(index), 'BETA 没关掉（界面会显示「测试版」）')
   must(scriptJson.version === VER_OF_INDEX, 'script.json 版本与 index.tsx 不一致')
   must(scriptJson.description === '在 iPhone / iPad 的 Scripting 里运行的媒体播放工作台：视频源搜索播放、音乐、直播与网盘分享缓存；不含任何内容与真实站点源', 'script.json 描述没跟上本版')
@@ -353,6 +353,13 @@ check('站点合集导入：展开计数与直播引用分流', () => {
   must(index.includes('合集导入（'), '合集展开没有计数日志')
   must(index.includes('livePlaylistRefs(parsed)'), '合集 lives 引用没有分流到直播库')
   must(index.includes('isLivePlaylistText(text)'), '链接导入没有识别直播表')
+  // .py/.js 点播源不进直播解析：文件导入按扩展名分流，批量直播解析为空
+  // 只汇总计数不逐个刷「直播源解析为空」，代码正文进源库走导入分类。
+  must(index.includes('const deep=deepTextShape(f.body)') && index.includes("deep.ext==='py'||deep.ext==='js'") && index.includes('导入对账：共选'), '文件导入没有按内容形态分流（文本 N.txt 代码会被直播跳过）')
+  // 附件消息存根优先判定 + diag 明说下载附件本体；非源样本只记脱敏特征。
+  must(index.includes("shape==='msg-stub'") && index.includes('下载附件本体') && index.includes('非源样本形态') && index.includes('不含原文'), '存根判定/diag 脱敏样本没有接入文件导入')
+  must(index.includes('sourceCodeExt(text)') && index.includes('sourceCodeExt(body)'), '链接抓到的代码正文没有分流进源库')
+  must(index.includes('份解析为空已跳过') && index.includes('importLiveText(ref.name||urlName(ref.url),ref.url,text,true)'), '批量直播引用仍逐个刷解析为空日志')
   const cms = read('cms.ts')
   must(cms.includes("type !== '0' && type !== '1'"), '合集 sites 没有区分 type 0/1 与 spider 型')
 })

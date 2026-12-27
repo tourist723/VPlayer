@@ -277,7 +277,10 @@ return { from, to, kind: has(newPresent, to) ? 'drop-old' : 'move' }
 export type ExistingSource={file:string,name:string}
 export type IncomingSource={name:string,body:string}
 export type DedupeAction='add'|'replace'|'skip'
-export type DedupePlan={action:DedupeAction;name:string;body:string;file?:string}
+// reason 说明这条计划为什么这么定，导入报告按它分类计数（成功/重复/重复新版/
+// 重复旧版不覆盖/同批被后到版本取代），用户才能对上「导 200 只进 100」的账。
+export type DedupeReason='new'|'same'|'newer'|'older'|'superseded'|'same-batch'
+export type DedupePlan={action:DedupeAction;name:string;body:string;file?:string;reason?:DedupeReason;detail?:string}
 export type DedupeStats={added:number,updated:number,skipped:number}
 export function normName(raw:string):string{
 let s=String(raw??'').trim()
@@ -307,6 +310,103 @@ h=((h*33)^s.charCodeAt(i))>>>0
 }
 return h.toString(36)+'-'+String(s.length)
 }
+// —— 导入诊断：版本判据 + 损坏/缺支持分类 + shims 自检清单 ——
+// 重复源取「最新修复版本」的判据（从强到弱）：
+//   1. 内容指纹相同 → 同一份，重复跳过。
+//   2. 两边都写了版本号（__version__/version 字段/文件头 vX.Y.Z）→ 版本高者胜；
+//      导入的是低版本（或同版本不同内容）→ 旧版不覆盖库里已修复的版本。
+//   3. 两边都写了日期（文件头 2026-01-02 / 20260102）→ 日期新者胜，旧者不覆盖。
+//   4. 没有可比的版本信息 → 无法证明谁旧，按导入顺序后到为准（用户主动导入
+//      修复版的常见形态就是无版本号）；同一次导入同名多份取最后一份，
+//      前面的记「同批被后到版本取代」，不再像以前那样先到先得留旧版。
+export type SourceVersion={ver:number[]|null,date:number,label:string}
+export function sourceVersion(body:string):SourceVersion{
+const s=String(body??'')
+const head=s.slice(0,4000)
+let ver:number[]|null=null
+let label=''
+const vm=head.match(/__version__\s*=\s*['"](\d+(?:\.\d+){0,3})['"]/)
+||head.match(/["']version["']\s*:\s*["']v?(\d+(?:\.\d+){1,3})["']/)
+||head.match(/(?:版本|ver(?:sion)?)\s*[:：]?\s*v?(\d+(?:\.\d+){1,3})/i)
+||head.match(/(?:^|[\s#/*])v(\d+\.\d+(?:\.\d+){0,2})(?=[\s#/*]|$)/m)
+if(vm){ver=vm[1].split('.').map(x=>parseInt(x,10));label='v'+vm[1]}
+let date=0
+const dm=head.match(/(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})/)||head.match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})(?:\D|$)/)
+if(dm){const y=parseInt(dm[1],10),mo=parseInt(dm[2],10),d=parseInt(dm[3],10);if(mo>=1&&mo<=12&&d>=1&&d<=31)date=y*10000+mo*100+d}
+if(!label&&date)label=String(date)
+return {ver,date,label}
+}
+function cmpVer(a:number[],b:number[]):number{
+const n=Math.max(a.length,b.length)
+for(let i=0;i<n;i++){const x=a[i]||0,y=b[i]||0;if(x!==y)return x>y?1:-1}
+return 0
+}
+// 返回 'newer'（导入份更新）/ 'older'（导入份更旧或同版不同内容，不覆盖）/
+// 'unknown'（无可比版本信息，按导入顺序后到为准）。
+export function compareFreshness(incomingBody:string,existingBody:string):{kind:string,detail:string}{
+const a=sourceVersion(incomingBody)
+const b=sourceVersion(existingBody)
+if(a.ver&&b.ver){
+const c=cmpVer(a.ver,b.ver)
+if(c>0)return {kind:'newer',detail:b.label+' → '+a.label}
+return {kind:'older',detail:'库里 '+b.label+'，导入份 '+a.label+(c===0?'（同版本内容不同）':'')}
+}
+if(a.date&&b.date){
+if(a.date>b.date)return {kind:'newer',detail:String(b.date)+' → '+String(a.date)}
+return {kind:'older',detail:'库里 '+String(b.date)+'，导入份 '+String(a.date)}
+}
+return {kind:'unknown',detail:'无版本号，按导入顺序取后到'}
+}
+// shims 自检清单：shims/ 与 base/ 实际提供的顶层模块（离线测试与目录逐项对账，
+// 新增 shim 必须同步登记，否则导入诊断会把已支持的依赖误报「缺少支持」）。
+export const SHIM_MODULES=['base','Crypto','Cryptodome','HTMLParser','_netcore','bs4','cachetools','cloudscraper','cryptography','curl_cffi','demjson','fake_useragent','jinja2','json5','jsonpath','lxml','pyaes','pyquery','requests','urllib2','urllib3','urlparse']
+// Python 标准库常用顶层模块（插件 import 这些不算缺支持）。
+export const PY_STDLIB_MODULES=['abc','argparse','ast','asyncio','base64','binascii','bisect','calendar','codecs','collections','concurrent','configparser','contextlib','copy','csv','ctypes','datetime','decimal','difflib','email','enum','errno','fnmatch','functools','gc','glob','gzip','hashlib','heapq','hmac','html','http','importlib','inspect','io','itertools','json']
+.concat(['locale','logging','lzma','math','mimetypes','multiprocessing','operator','os','pathlib','pickle','platform','pprint','queue','random','re','secrets','shlex','shutil','signal','socket','sqlite3','ssl','string','struct','subprocess','sys','tarfile','tempfile','textwrap','threading','time','traceback','types','typing','unicodedata','urllib','uuid','warnings','weakref','xml','zipfile','zlib','_thread'])
+export type SourceClass={kind:'ok'|'broken'|'unsupported',reason:string,missing:string[]}
+// 导入时静态分类（不执行代码）：损坏=语法/格式明显不对，缺支持=依赖了宿主没有的
+// 模块或 jar/Java/native 形态。分类只进报告、不拦截落盘——缺支持的源补了 shim
+// 后重启即可用，删掉反而要用户重新找文件。
+export function classifySource(name:string,ext:string,body:string):SourceClass{
+const s=String(body??'')
+const e=String(ext??'').toLowerCase().replace(/^\./,'')
+if(!s.trim())return {kind:'broken',reason:'空内容',missing:[]}
+if(s.trimStart().startsWith('<'))return {kind:'broken',reason:'内容是网页 HTML，不是源文件',missing:[]}
+if(e==='json'){
+try{JSON.parse(s)}catch(err){return {kind:'broken',reason:'JSON 语法错误',missing:[]}}
+return {kind:'ok',reason:'',missing:[]}
+}
+if(e==='py'){
+if(/\b(?:csp_|Guard\b)|\.jar\b|\.dex\b|from\s+java\.|import\s+java\./.test(s))return {kind:'unsupported',reason:'依赖 jar/Java 形态，iOS 无 JVM',missing:['jar/Java']}
+// 加密/混淆插件只有 exec/eval 加载器、Spider 类解码后才出现，不算损坏；
+// 子类名带 Spider 前后缀（class MySpider(Spider)）同样认。
+if(!/class\s+\w*Spider\w*\s*[:(]/.test(s)&&!(/\b(?:exec|eval)\s*\(/.test(s)&&/(?:b64decode|marshal\.loads|zlib\.decompress|codecs\.decode|__import__\s*\()/.test(s)))return {kind:'broken',reason:'没有 Spider 类（格式不对或文件截断）',missing:[]}
+const known=new Set(SHIM_MODULES.concat(PY_STDLIB_MODULES))
+const missing:string[]=[]
+const seen=new Set<string>()
+const re=/^[ \t]*(?:from|import)[ \t]+([A-Za-z_][\w]*)/gm
+let m:any=null
+while((m=re.exec(s))!==null){
+const top=String(m[1])
+if(known.has(top)||seen.has(top))continue
+seen.add(top);missing.push(top)
+}
+const re2=/__import__\(\s*['"]([A-Za-z_][\w]*)/g
+while((m=re2.exec(s))!==null){
+const top=String(m[1])
+if(known.has(top)||seen.has(top))continue
+seen.add(top);missing.push(top)
+}
+if(missing.length)return {kind:'unsupported',reason:'缺模块 '+missing.join('、'),missing}
+return {kind:'ok',reason:'',missing:[]}
+}
+if(e==='js'){
+// 混淆 JS（eval(atob(...)) / _0x 标识符 / 裸 rule 赋值）同样是可执行源结构。
+if(!/Spider|module\.exports|exports\.|function\s+\w+|(?:^|\n)\s*(?:var|let|const)?\s*rule\s*=\s*\{|\b(?:eval|Function)\s*\(\s*(?:atob|unescape|decodeURIComponent)\s*\(|_0x[0-9a-fA-F]{4,}/.test(s))return {kind:'broken',reason:'认不出 JS 源结构',missing:[]}
+return {kind:'ok',reason:'',missing:[]}
+}
+return {kind:'ok',reason:'',missing:[]}
+}
 // 给定已有列表与本批要写入的源，算出每个源该 add / replace / skip。
 // fpOf 负责读已有文件的内容指纹（调用方传异步读盘；同名项才会被问到）。
 export async function planBatch(
@@ -321,35 +421,47 @@ if(!k)continue
   // 同名多条（历史遗留的重复）取第一条：后续的由「去重」按钮清理。
 if(!byName.has(k))byName.set(k,e)
 }
-const seenFp=new Set<string>()
-const seenName=new Set<string>()
 const plans:DedupePlan[]=[]
-for(const s of incoming){
+  // 同批同名多份（200 源里同一源出现几次、后面是修复版）：只保留最后一份参与
+  // 与库比对，前面几份记 superseded/same-batch，不再先到先得把旧版留下来。
+const lastAt=new Map<string,number>()
+incoming.forEach((s,i)=>{
+const key=normName(String(s.name??'').trim())
+if(key)lastAt.set(key,i)
+})
+for(let i=0;i<incoming.length;i++){
+const s=incoming[i]
 const body=String(s.body??'')
 if(!body)continue
 const name=String(s.name??'').trim()
 const key=normName(name)
 const fp=fingerprint(body)
-  // 同一次导入里出现两遍（比如两个订阅都列举了同一个源）：只写一次。
-if(seenFp.has(fp)||(key&&seenName.has(key))){
-plans.push({action:'skip',name,body})
+if(key&&lastAt.get(key)!==i){
+const later=incoming[lastAt.get(key) as number]
+const same=fingerprint(String(later.body??''))===fp
+plans.push({action:'skip',name,body,reason:same?'same-batch':'superseded',detail:same?'同批同内容':'同批后有更新的一份，取最后一份'})
 continue
 }
-seenFp.add(fp)
-if(key)seenName.add(key)
 const hit=key?byName.get(key):undefined
 if(!hit){
-plans.push({action:'add',name,body})
+plans.push({action:'add',name,body,reason:'new'})
 continue
 }
-let oldFp=''
+let oldBody=''
 if(fpOf){
-try{oldFp=fingerprint(await fpOf(hit.file))}catch(e){oldFp=''}
+try{oldBody=String(await fpOf(hit.file))}catch(e){oldBody=''}
 }
   // 读不到旧文件（文件被删/损坏）时当作「要更新」，覆盖到同名条目上，
   // 这样不会因为一次读失败又新增一条重复。
-if(oldFp&&oldFp===fp)plans.push({action:'skip',name,body,file:hit.file})
-else plans.push({action:'replace',name,body,file:hit.file})
+if(oldBody&&fingerprint(oldBody)===fp){plans.push({action:'skip',name,body,file:hit.file,reason:'same',detail:'同名同内容'});continue}
+if(oldBody){
+const fresh=compareFreshness(body,oldBody)
+  // 导入份明确更旧（版本/日期可比）：不覆盖库里已修复的版本。
+if(fresh.kind==='older'){plans.push({action:'skip',name,body,file:hit.file,reason:'older',detail:fresh.detail});continue}
+plans.push({action:'replace',name,body,file:hit.file,reason:'newer',detail:fresh.detail})
+continue
+}
+plans.push({action:'replace',name,body,file:hit.file,reason:'newer',detail:'旧文件读不到，按更新处理'})
 }
 return plans
 }
@@ -633,6 +745,32 @@ return String(ch?.group || DEFAULT_GROUP) + '|' + String(ch?.name || '')
 export function isLiveUrl(u) {
 return /^https?:\/\/\S+$/i.test(String(u == null ? '' : u).trim())
 }
+/**
+ * 正文是不是点播源代码（.py spider / .js 源），返回 'py' / 'js' / ''。
+ * 这类插件正文里常带 #EXTINF / #genre# 模板字符串和「名称,https://…」
+ * 数据行，只按子串嗅探会把点播源误判成直播表：直播解析出 0 频道刷屏
+ * 「直播源解析为空」，且该源被分流掉、进不了源库。代码形态一律不进直播解析。
+ */
+export function sourceCodeExt(text) {
+const t = String(text == null ? '' : text)
+if (!t.trim()) return ''
+if (/from\s+base\.spider\s+import|class\s+\w*Spider\w*\s*[:(]/.test(t)) return 'py'
+if (/^\s*(?:import|from)\s+[\w.]+/m.test(t) && /^\s*def\s+\w+\s*\(/m.test(t)) return 'py'
+if (/^\s*def\s+(?:homeContent|categoryContent|detailContent|searchContent|playerContent)\s*\(/m.test(t)) return 'py'
+  // 加密/混淆 py 插件：正文只有加载器一行，Spider 类解码后才出现，
+  // 没有 class/def 可认；exec/eval 与解码/反序列化组合出现才算，
+  // 单独提到 exec 的说明文不误判。
+if (/\b(?:exec|eval)\s*\(/.test(t) && /(?:b64decode|a2b_base64|marshal\.loads|zlib\.decompress|gzip\.decompress|codecs\.decode|__import__\s*\()/.test(t)) return 'py'
+if (/^#!.*\bpython/m.test(t) && /^\s*(?:import|from|def|class)\s/m.test(t)) return 'py'
+if (/module\.exports|export\s+default|__JS_SPIDER__/.test(t)) return 'js'
+  // drpy 规则也常写裸 rule = {...} / const rule = {...}，不只 var/let。
+if (/(?:^|\n)\s*(?:var|let|const)?\s*rule\s*=\s*\{/.test(t)) return 'js'
+  // 混淆 JS：eval(atob(...)) 加载器、_0x 混淆标识符成串出现。
+if (/\b(?:eval|Function)\s*\(\s*(?:atob|unescape|decodeURIComponent)\s*\(/.test(t)) return 'js'
+if ((t.match(/_0x[0-9a-fA-F]{4,}/g) || []).length >= 3) return 'js'
+if (/function\s+\w+\s*\([^)]*\)\s*\{/.test(t)) return 'js'
+return ''
+}
 /** 文本是不是直播播放列表（M3U 或 TXT 频道表），与订阅 JSON / 目录页区分。 */
 export function isLivePlaylistText(text) {
 const t = String(text == null ? '' : text)
@@ -640,17 +778,401 @@ if (!t.trim()) return false
   // JSON 一律不是直播文本：分享包/订阅 JSON 的源正文里常带 #EXTINF 等字符串，
   // 按文本嗅探会把备份源文件误判成直播表、导入 0 个源。JSON 频道表走 parseLiveJson。
 const head = t.trimStart()
-if (head.startsWith('{') || head.startsWith('[')) return false
-if (/#EXTM3U/i.test(t.slice(0, 512))) return true
-if (/#EXTINF\s*:/i.test(t)) return true
-  // TXT 频道表：有 #genre# 分段，或多行「名称,http 地址」。
-if (/#genre#/i.test(t)) return true
+if (head.startsWith('{') || head.startsWith('[') || head.startsWith('<')) return false
+  // 点播源代码不是直播表（见 sourceCodeExt 注释）：正文里的直播模板字符串
+  // 不能把 .py/.js 源拖进直播解析。
+if (sourceCodeExt(t)) return false
+if (/^#EXTM3U\b/im.test(t.slice(0, 512))) return true
+  // 只认直播形态的整行：行首 #EXTINF:、整行「分组,#genre#」、整行
+  // 「频道名,http 地址」。代码/数据表里的同形子串（带引号、括号、分号等）
+  // 不算，避免误判后解析为空刷屏。
 let hits = 0
 for (const line of t.split(/\r?\n/)) {
-if (/^[^,\s][^,]{0,60},\s*https?:\/\//i.test(line.trim())) hits++
+const s = line.trim()
+if (/^#EXTINF\s*:/i.test(s)) return true
+if (/^[^,]{1,60},#genre#$/i.test(s)) return true
+if (/^[^,\s'"()[\]{};=<>][^,]{0,60},\s*https?:\/\/\S+$/i.test(s)) hits++
 if (hits >= 3) return true
 }
 return false
+}
+/**
+* 无扩展名/.txt 文本的内容形态深层识别（deepTextShape）：
+* 可导入 —— py/js 点播代码、json 订阅、live 直播表，以及它们的编码形态
+* b64-py / b64-js / b64-json / b64-live（整份 base64，含换行包裹、
+* urlsafe、缺 padding、嵌套一层）、hex-*、urlenc-*（%7B… 串）、
+* 代码块围栏里的源、带注释的 JSON、说明/注释行之后内嵌的
+* JSON、只有一两条频道行的直播表。body 给解码/提取后的正文，
+* 调用方按 ext 落盘或展开，不把编码串原样塞进源库。
+* 不可导入但明确分类 —— config 配置串（kv / INI / query / $$$ 等 ext
+* 分隔串，缺 spider 本体不能单独成源）、note 说明文、magnet 磁链清单、
+* xml、csv 数据表、code-frag 代码片段、binary 二进制改名、
+* b64-bin/hex-bin 等解码后是二进制（疑似加密/压缩）、b64-config 等
+* 解码后仍不是源、urls 链接清单、html、empty、text 残余。
+* 转发的 .py 脚本常被 iOS 存成「文本 N.txt」，只按扩展名分流会把它们
+* 拖进直播解析、解析为空整批跳过；分流必须看内容形态。真机对账曾出现
+* 一批 text 形态未导入——它们多半就是上面这些编码/配置/说明形态，
+* 深层识别后能导入的导入、不能的在 diag 里按形态 + 脱敏样本特征计数，
+* 不静默丢弃、也不把原文写进日志。
+* 返回 {shape, ext, body, via, detail, sample}：ext/body 只在可导入时有值；
+* sample 是脱敏特征（长度/行数/首行类型/字符集），不含任何原文。
+*/
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const B64_VAL = {}
+B64_ALPHABET.split('').forEach((c, i) => { B64_VAL[c] = i})
+// 手写 UTF-8 解码（宿主没有 TextDecoder 的保证，与 bridge.ts 同口径）；
+// bad 记非法序列数、ctrl 记控制字符数，调用方据此判二进制/加密串。
+function utf8Text(bytes) {
+let out = ''
+let bad = 0
+let ctrl = 0
+let i = 0
+while (i < bytes.length) {
+const b = bytes[i]
+let c = 0
+let n = 0
+if (b < 0x80) { c = b; n = 1}
+else if ((b & 0xe0) === 0xc0) { c = b & 0x1f; n = 2}
+else if ((b & 0xf0) === 0xe0) { c = b & 0x0f; n = 3}
+else if ((b & 0xf8) === 0xf0) { c = b & 0x07; n = 4}
+else { bad++; i++; continue}
+if (i + n > bytes.length) { bad++; break}
+let ok = true
+for (let k = 1; k < n; k++) {
+const cb = bytes[i + k]
+if ((cb & 0xc0)!== 0x80) { ok = false; break}
+c = (c << 6) | (cb & 0x3f)
+}
+if (!ok || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) { bad++; i++; continue}
+if (c < 0x20 && c!== 0x09 && c!== 0x0a && c!== 0x0d) ctrl++
+out += String.fromCodePoint(c)
+i += n
+}
+return { text: out, bad, ctrl}
+}
+function b64EncodeBytes(bytes) {
+let out = ''
+for (let i = 0; i < bytes.length; i += 3) {
+const a = bytes[i]
+const b = i + 1 < bytes.length? bytes[i + 1]: 0
+const c = i + 2 < bytes.length? bytes[i + 2]: 0
+out += B64_ALPHABET[a >> 2]
+out += B64_ALPHABET[((a & 3) << 4) | (b >> 4)]
+out += i + 1 < bytes.length? B64_ALPHABET[((b & 15) << 2) | (c >> 6)]: '='
+out += i + 2 < bytes.length? B64_ALPHABET[c & 63]: '='
+}
+return out
+}
+// 整份文本是不是 base64 串：单行无空格，或多行等宽包裹（64/76 列常见）。
+// 判据收紧（长度、padding 位置、重编码 canonical 对照），避免把说明文里
+// 的英文长词、kv 配置值误判成编码串；解码后是不是源再由上层递归判定。
+function tryBase64Bytes(text) {
+let s = String(text == null? '': text).trim()
+s = s.replace(/^data:[^,]*;base64,/i, '').replace(/^base64[:：]\s*/i, '')
+if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === "'" && s[s.length - 1] === "'"))) s = s.slice(1, -1).trim()
+const lines = s.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+if (!lines.length) return null
+if (lines.some(x =>!/^[A-Za-z0-9+/=_-]+$/.test(x))) return null
+if (lines.length > 2) {
+const w = lines[0].length
+if (!lines.slice(0, -1).every(x => x.length === w)) return null
+}
+const compact = lines.join('').replace(/-/g, '+').replace(/_/g, '/')
+if (compact.length < 32 || compact.length % 4 === 1) return null
+const padAt = compact.indexOf('=')
+if (padAt >= 0 &&!/^={1,2}$/.test(compact.slice(padAt))) return null
+const core = padAt >= 0? compact.slice(0, padAt): compact
+if (core.length < 32) return null
+// 短串又无 padding/特殊字符时，要求大小写+数字混排才认，纯英文词不算。
+if (core.length < 64 && padAt < 0 &&!/[+/]/.test(core) &&
+!(/[A-Z]/.test(core) && /[a-z]/.test(core) && /[0-9]/.test(core))) return null
+let padded = core
+while (padded.length % 4) padded += '='
+const bytes = []
+for (let i = 0; i < padded.length; i += 4) {
+const v0 = B64_VAL[padded[i]]
+const v1 = B64_VAL[padded[i + 1]]
+const v2 = padded[i + 2] === '='? 0: B64_VAL[padded[i + 2]]
+const v3 = padded[i + 3] === '='? 0: B64_VAL[padded[i + 3]]
+if (v0 == null || v1 == null || v2 == null || v3 == null) return null
+bytes.push((v0 << 2) | (v1 >> 4))
+if (padded[i + 2]!== '=') bytes.push(((v1 & 15) << 4) | (v2 >> 2))
+if (padded[i + 3]!== '=') bytes.push(((v2 & 3) << 6) | v3)
+}
+if (bytes.length < 16) return null
+// canonical 对照：重编码须与原串一致（容忍缺 padding / urlsafe），
+// 尾部位非零的「像 base64 的普通串」在这里被挡掉。
+if (b64EncodeBytes(bytes).replace(/=+$/, '')!== core) return null
+return bytes
+}
+// 整份文本是不是 hex 串（加密插件/配置常见）：偶数长、含 a-f 与数字混排。
+function tryHexBytes(text) {
+const lines = String(text == null? '': text).trim().split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+if (!lines.length || lines.some(x =>!/^[0-9a-fA-F]+$/.test(x))) return null
+const compact = lines.join('')
+if (compact.length < 64 || compact.length % 2) return null
+if (!/[a-fA-F]/.test(compact) ||!/[0-9]/.test(compact)) return null
+const bytes = []
+for (let i = 0; i < compact.length; i += 2) bytes.push(parseInt(compact.slice(i, i + 2), 16))
+return bytes
+}
+// 剥 JSON 里的 // 与 /* */ 注释（字符串内的 // 不动，如地址里的 https://）。
+function stripJsonComments(s) {
+let out = ''
+let inStr = false
+let esc = false
+for (let i = 0; i < s.length; i++) {
+const c = s[i]
+const d = i + 1 < s.length? s[i + 1]: ''
+if (inStr) {
+out += c
+if (esc) esc = false
+else if (c === '\\') esc = true
+else if (c === '"') inStr = false
+continue
+}
+if (c === '"') { inStr = true; out += c; continue}
+if (c === '/' && d === '/') { while (i < s.length && s[i]!== '\n') i++; out += '\n'; continue}
+if (c === '/' && d === '*') { i += 2; while (i < s.length &&!(s[i] === '*' && s[i + 1] === '/')) i++; i++; out += ' '; continue}
+out += c
+}
+return out
+}
+function parseJsonObject(s) {
+try {
+const v = JSON.parse(s)
+return v && typeof v === 'object'? v: null
+} catch (e) { return null}
+}
+// 从 start 处的 { / [ 扫到配平的闭括号（跳过字符串），取完整 JSON 片段。
+function balancedJson(s, start) {
+const stack = []
+let inStr = false
+let esc = false
+for (let i = start; i < s.length; i++) {
+const c = s[i]
+if (inStr) {
+if (esc) esc = false
+else if (c === '\\') esc = true
+else if (c === '"') inStr = false
+continue
+}
+if (c === '"') inStr = true
+else if (c === '{' || c === '[') stack.push(c)
+else if (c === '}' || c === ']') {
+if (stack[stack.length - 1]!== (c === '}'? '{': '[')) return ''
+stack.pop()
+if (!stack.length) return s.slice(start, i + 1)
+}
+}
+return ''
+}
+/**
+* 脱敏样本特征：只报长度/行数/最长行/首行类型/字符集/中文占比，
+* 不含任何原文片段，diag 里可放心记录、用户贴日志也不泄源内容。
+*/
+export function textSampleFeature(text) {
+const t = String(text == null? '': text)
+const lines = t.split(/\r?\n/)
+let maxLine = 0
+let first = ''
+for (const line of lines) {
+if (line.length > maxLine) maxLine = line.length
+if (!first && line.trim()) first = line.trim()
+}
+let firstKind = 'empty'
+if (first) {
+if (/^https?:\/\//i.test(first)) firstKind = 'url'
+else if (/^(?:magnet:|ed2k:\/\/|thunder:\/\/)/i.test(first)) firstKind = 'magnet'
+else if (/^```/.test(first)) firstKind = 'fence'
+else if (/^[{[]/.test(first)) firstKind = 'brace'
+else if (/^</.test(first)) firstKind = 'angle'
+else if (/^(?:#|\/\/|\/\*)/.test(first)) firstKind = 'hash-or-comment'
+else if (/^[A-Za-z0-9_.-]+\s*[:=]/.test(first)) firstKind = 'kv'
+else if (/^[0-9a-fA-F]+$/.test(first) && first.length >= 32) firstKind = 'hex-charset'
+else if (/^[A-Za-z0-9+/=_-]+$/.test(first) && first.length >= 32) firstKind = 'b64-charset'
+else if (/[一-鿿]/.test(first)) firstKind = 'cjk'
+else if (/^[0-9][0-9\s.,:;-]*$/.test(first)) firstKind = 'digits'
+else if (/^[A-Za-z][A-Za-z\s]*$/.test(first)) firstKind = 'ascii-words'
+else firstKind = 'punct-mixed'
+}
+const cap = t.slice(0, 8000)
+let cjk = 0
+let ctrl = 0
+for (let i = 0; i < cap.length; i++) {
+const c = cap.charCodeAt(i)
+if (c >= 0x4e00 && c <= 0x9fff) cjk++
+else if (c === 0xfffd || (c < 0x20 && c!== 0x09 && c!== 0x0a && c!== 0x0d)) ctrl++
+}
+const compact = t.replace(/\s+/g, '')
+let charset = 'mixed'
+if (cap.length && ctrl / cap.length > 0.01) charset = 'binary-ish'
+else if (/^[0-9a-fA-F]+$/.test(compact) && compact.length >= 32) charset = 'hex'
+else if (/^[A-Za-z0-9+/=_-]+$/.test(compact) && compact.length >= 32) charset = 'b64'
+else if (cjk && /^[\x00-\x7f一-鿿\s，。、；：？！·…—「」『』（）《》“”‘’]+$/.test(cap)) charset = 'ascii+cjk'
+else if (/^[\x00-\x7f\s]+$/.test(cap)) charset = 'ascii'
+return 'len=' + String(t.length) + ' lines=' + String(lines.length) +
+' maxLine=' + String(maxLine) + ' first=' + firstKind + ' charset=' + charset +
+' cjk=' + String(cap.length? Math.round(cjk / cap.length * 100): 0) + '%'
+}
+// 残余文本分类（编码/内嵌 JSON/小直播表都试过之后）：配置串、说明文等
+// 明确分开，diag 才能回答「未导入的 text 到底是什么」。
+function residualKind(t) {
+const lines = t.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+const cap = t.slice(0, 20000)
+let bad = 0
+for (let i = 0; i < cap.length; i++) {
+const c = cap.charCodeAt(i)
+if (c === 0xfffd || c === 0 || (c < 0x20 && c!== 0x09 && c!== 0x0a && c!== 0x0d)) bad++
+}
+if (cap.length && bad / cap.length > 0.01) return { shape: 'binary', detail: '含大量替换/控制字符，疑似二进制文件改名'}
+if (/<html[\s>]/i.test(t)) return { shape: 'html', detail: '网页 HTML'}
+const magnet = lines.filter(x => /^(?:magnet:\?|ed2k:\/\/|thunder:\/\/)/i.test(x)).length
+if (magnet && magnet >= Math.ceil(lines.length / 2)) return { shape: 'magnet', detail: '磁链/ed2k 链接清单，不是源'}
+// TVBox ext 分隔串（$$$ / @@@ / ||| 拼参数）：只有参数、没有 spider 本体，
+// 单独导入成不了源，明确报配置串而不是普通文本。
+if (lines.length <= 3 && /\$\$\$|@@@|\|\|\|/.test(t)) return { shape: 'config', detail: 'ext 分隔串（缺 spider 本体）'}
+if (lines.length === 1 && /^[\w.-]+=[^&\s]*(&[\w.-]+=[^&\s]*)+$/.test(lines[0])) return { shape: 'config', detail: 'query 配置串'}
+// 代码片段：有代码特征但没有 Spider/rule 结构，落盘也执行不了。
+const codeHits = [/^\s*def\s+\w+\s*\(/m, /\bself\.\w+/, /^\s*return\s/m, /=>/, /^\s*(?:import|from)\s+[\w.]+/m, /\bfunction\s*\(/]
+.filter(re => re.test(t)).length
+if (codeHits >= 2) return { shape: 'code-frag', detail: '代码片段（无 Spider/rule 结构）'}
+const kv = lines.filter(x => /^[A-Za-z0-9_.-]+\s*[:=]\s*\S/.test(x) || /^\[[^\]]+\]$/.test(x)).length
+if (lines.length >= 2 && kv >= Math.ceil(lines.length * 0.6)) return { shape: 'config', detail: 'kv/INI 配置'}
+if ((t.match(/"[\w-]+"?\s*:/g) || []).length >= 3 && /[{}]/.test(t)) return { shape: 'config', detail: 'JSON-like 配置（语法不合或截断）'}
+const csv = lines.filter(x => (x.match(/,/g) || []).length >= 2).length
+if (lines.length >= 3 && csv >= Math.ceil(lines.length * 0.7) &&!/https?:\/\//i.test(t)) return { shape: 'csv', detail: '逗号分隔数据表'}
+const cjk = (cap.match(/[一-鿿]/g) || []).length
+const md = lines.filter(x => /^(?:#{1,6}\s|[-*+]\s|\d+[.、]\s|>\s)/.test(x)).length
+if (/说明|使用方法|更新日志|注意事项|教程|简介|免责/.test(t.slice(0, 2000)) ||
+(cap.length && cjk / cap.length >= 0.15) ||
+(lines.length >= 3 && md >= Math.ceil(lines.length / 2))) return { shape: 'note', detail: '说明文'}
+const wordy = lines.filter(x => x.split(/\s+/).length >= 4).length
+if (lines.length >= 2 && wordy >= Math.ceil(lines.length * 0.6)) return { shape: 'note', detail: '说明文'}
+return { shape: 'text', detail: '普通文本'}
+}
+
+// 附件消息文本存根：iOS 把消息存成「文本 N.txt」时，文件里只有
+// 标题 + 日期 + ⬇️ 附件文件名（如 xxx.py），脚本本体在附件里、
+// 根本没进这个文件。样本仅 60 字节量级。必须优先于 base64/配置/说明
+// 判定——文件名/标题再像 token 也不是加密串，diag 要明说去原处
+// 下载附件本体再导入，而不是让用户以为源坏了。判据收紧：短文本、
+// 少行数、下载标记行带源文件扩展名、且有日期行（或总共不超过 4 行）；
+// 带真实代码结构的文本不算存根。无下载标记时，要求裸文件名行 + 日期行。
+function isMsgStub(t) {
+if (t.length > 400) return false
+const lines = t.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+if (!lines.length || lines.length > 6) return false
+if (sourceCodeExt(t)) return false
+const date = lines.some(x => /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}/.test(x))
+const dl = lines.some(x => /(?:⬇|📥|📎)/.test(x) && /\.(?:py|js|json|m3u8?|txt|zip)(?:\s|[)）·|]|$)/i.test(x))
+if (dl && (date || lines.length <= 4)) return true
+const bareFile = lines.some(x => /^\S+\.(?:py|js|json)$/i.test(x))
+return bareFile && date && lines.length <= 4
+}
+function deepShapeInner(t, depth) {
+const head = t.trimStart()
+const done = (shape, ext, body, via, detail) => ({
+shape, ext: ext || '', body: body || '', via: via || '', detail: detail || '',
+sample: ext || shape === 'live'? '': textSampleFeature(t)
+})
+if (!head) return done('empty', '', '', '', '空内容')
+  // 消息存根优先于一切深层识别：它不是加密/base64，是附件没下载。
+if (isMsgStub(t)) return done('msg-stub', '', '', '', '附件消息存根（只有标题/日期/附件名，没有脚本本体；需下载附件本体再导入）')
+if (/^<\?xml/i.test(head) || /^<!DOCTYPE\s+plist/i.test(head) || /^<plist[\s>]/i.test(head)) return done('xml', '', '', '', 'XML/plist，不是源')
+if (head.startsWith('<')) return done('html', '', '', '', '网页 HTML')
+if (head.startsWith('{') || head.startsWith('[')) {
+if (parseJsonObject(head)) return done('json', 'json', t, '', '')
+// 带注释的 JSON 订阅（TVBox 配置常见）：剥注释后能解析就导入剥净的正文；
+// 仍解析不了保持 json 形态，交给下游宽容解析抢救，不在这里丢弃。
+const stripped = stripJsonComments(t)
+if (parseJsonObject(stripped.trim())) return done('json', 'json', stripped, 'json-comment', '注释 JSON')
+const bal = balancedJson(head, 0)
+if (bal && bal.length < head.length && parseJsonObject(bal)) return done('json', 'json', bal, 'embedded-json', 'JSON 后带说明文字')
+return done('json', 'json', t, '', 'JSON 语法待抢救')
+}
+// Markdown 代码块围栏：围栏内是源就提取导入；只是说明文里的代码示例
+// 则继续往下走，最终按说明文分类。
+const fence = t.match(/```[^\n]*\n([\s\S]*?)```/)
+if (fence && depth < 3 && !sourceCodeExt(t.slice(0, fence.index || 0))) {
+const inner = deepShapeInner(fence[1].trim(), depth + 1)
+if (inner.ext || inner.shape === 'live') return done(inner.shape, inner.ext, inner.body, 'fence' + (inner.via? '+' + inner.via: ''), '代码块提取')
+}
+const code = sourceCodeExt(t)
+if (code) return done(code, code, t, '', '')
+if (isLivePlaylistText(t)) return done('live', '', t, '', '')
+const lines = t.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+if (lines.length && lines.filter(x => /^https?:\/\/\S+$/.test(x) && !/\$\$\$|@@@/.test(x)).length >= Math.ceil(lines.length / 2)) return done('urls', '', t, '', '链接清单')
+if (depth < 3) {
+// 编码串：base64 / hex 解码、urlencode 还原后递归判定，
+// 解码后是 py/js/json/live 才导入（body 用解码正文）；
+// 解码后是二进制（疑似加密/压缩）或配置/说明，明确分类不导入。
+const attempts = []
+const b64 = tryBase64Bytes(t)
+if (b64) attempts.push({ via: 'base64', bytes: b64})
+else {
+const hex = tryHexBytes(t)
+if (hex) attempts.push({ via: 'hex', bytes: hex})
+}
+const pct = (t.match(/%[0-9a-fA-F]{2}/g) || []).length
+if (!attempts.length && pct >= 8 && pct * 3 >= t.trim().length * 0.3) {
+try {
+const dec = decodeURIComponent(t.trim())
+if (dec && dec!== t.trim()) attempts.push({ via: 'urlencoded', text: dec})
+} catch (e) { /* % 串不合法就放弃这一路 */}
+}
+for (const a of attempts) {
+let decoded = a.text || ''
+if (a.bytes) {
+const u = utf8Text(a.bytes)
+const gzip = a.bytes.length >= 2 && a.bytes[0] === 0x1f && a.bytes[1] === 0x8b
+const zlib = a.bytes.length >= 2 && a.bytes[0] === 0x78 && (a.bytes[0] * 256 + a.bytes[1]) % 31 === 0
+if (gzip || zlib || u.ctrl > 0 || u.bad > Math.max(2, a.bytes.length * 0.02)) {
+return done(a.via === 'base64'? 'b64-bin': a.via + '-bin', '', '', a.via,
+(gzip? 'gzip': zlib? 'zlib': '二进制') + '编码串（疑似加密/压缩，未解开）')
+}
+decoded = u.text
+}
+const inner = deepShapeInner(decoded, depth + 1)
+const innerShape = inner.shape.replace(/^(?:b64|hex|urlencoded)-/, '')
+const via = a.via + (inner.via? '+' + inner.via: '')
+const prefix = a.via === 'base64'? 'b64': a.via
+if (inner.ext || inner.shape === 'live') {
+return done(prefix + '-' + innerShape, inner.ext, inner.body, via, '编码串解码为 ' + innerShape)
+}
+return done(prefix + '-' + innerShape, '', '', via, '编码串解码后为 ' + innerShape + '，不是源')
+}
+// 说明/注释行之后内嵌的 JSON：从第一个 { / [ 起提取完整片段，
+// 能解析成对象/数组才导入提取段，说明行不进源库。
+const at = t.search(/[{[]/)
+if (at > 0 && at <= 4000) {
+const cand = t.slice(at)
+const tries = [cand, stripJsonComments(cand), balancedJson(cand, 0), stripJsonComments(balancedJson(cand, 0))]
+for (const c of tries) {
+if (c && c.length >= 20 && parseJsonObject(c.trim())) return done('json', 'json', c, 'embedded-json', '说明行后内嵌 JSON')
+}
+}
+// 只有一两条频道行的直播表：isLivePlaylistText 的 3 行门槛会漏，
+// 这里要求绝大多数行都是频道行才认，避免说明文里的示例地址误判。
+if (lines.length && lines.length <= 20 && !/\$\$\$|@@@/.test(t)) {
+const chLines = lines.filter(x =>
+/^#EXTINF\s*:/i.test(x) || /^[^,]{1,60},#genre#$/i.test(x) ||
+/^[^,\s'"()[\]{};=<>][^,]{0,60},\s*https?:\/\/\S+$/i.test(x) ||
+/^[^$\s]{1,60}\$\s*https?:\/\/\S+$/i.test(x) || isLiveUrl(x)).length
+if (chLines >= Math.ceil(lines.length * 0.6) && parseLivePlaylist(t).length) {
+return done('live', '', t, 'live-small', '少量频道行直播表')
+}
+}
+}
+const r = residualKind(t)
+return done(r.shape, '', '', '', r.detail)
+}
+export function deepTextShape(text) {
+return deepShapeInner(String(text == null? '': text), 0)
+}
+/** 形态字符串版（兼容旧调用）：深层识别后的 shape，如 py / b64-json / config / note。 */
+export function textShape(text) {
+return deepTextShape(text).shape
 }
 function attrOf(extinf, key) {
 const re = new RegExp(key + '\\s*=\\s*"([^"]*)"', 'i')
