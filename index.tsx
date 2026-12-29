@@ -50,7 +50,7 @@ const GS_KEEP=3
 // searchable: undefined=未探测, true=已确认可搜, false=已确认不可搜（连续2次失败才标记）。
 // failCount: 累计失败次数，偶发网络抖动不立即标记，避免误杀正常源。
 // 版本标记：关于页显示、能力标记迁移都以它为准（每次发版只改这一处）。
-const VER='1.2.0'
+const VER='1.2.1'
 // 发布开关：true 时界面与日志会在版本号前加「测试版」前缀（留给后续候选版）；
 // 正式版为 false，界面只显示干净版本号，别处一行都不用改。
 // 注意 VER 本身不要带中文：它还当源能力缓存的版本号用（capsVer），带前缀会让所有源重算一遍。
@@ -5777,13 +5777,14 @@ if(playing)return
 if(!pickPending&&epFocus&&variants.length>1){setEpFocus(false);return}
 back()
 }
-const drawerPage=(content:any,items:any,selected:string,onSelect:(v:string)=>void,swipe=true,detailGesture?:any)=><VStack spacing={0} alignment="center" simultaneousGesture={detailGesture?detailGesture:(swipe?vpTabSwipe(items.map((m:any)=>m.value),selected,onSelect):undefined)}>{content}<Spacer/><VpBottomBar items={items} selected={selected} onSelect={onSelect}/></VStack>
+// 键盘唤起时底部子 tab 栏固定底部被键盘遮住，不随键盘上移（各模块统一）。
+const drawerPage=(content:any,items:any,selected:string,onSelect:(v:string)=>void,swipe=true,detailGesture?:any)=><VStack spacing={0} alignment="center" ignoresSafeArea={{regions:'keyboard',edges:'bottom'}} simultaneousGesture={detailGesture?detailGesture:(swipe?vpTabSwipe(items.map((m:any)=>m.value),selected,onSelect):undefined)}>{content}<Spacer/><VpBottomBar items={items} selected={selected} onSelect={onSelect}/></VStack>
 const mainBar=<VpBottomBar items={WELCOME_MODULES} selected="" onSelect={(v:string)=>openDrawer(v,true)}/>
 // 欢迎页不挂切模块滑动（避免一滑就进音乐，只点选进入）。下滑最小化/左滑关闭
 // 手势挂根层 ZStack（见 return）：挂欢迎页 VStack 时内层 NavigationStack/List
 // 滚动手势会抢走拖拽，最小化还原后尤其明显（真机左滑关闭失效）；根层同时手势
 // 覆盖整屏且不随欢迎页重挂丢失。
-const welcomePage=<VStack key={'welcome'+String(resumeEpoch)} spacing={0} alignment="center"><NavigationStack><WelcomeGate onOpenModule={(v:string)=>openDrawer(v,true)}/></NavigationStack><Spacer/>{mainBar}</VStack>
+const welcomePage=<VStack key={'welcome'+String(resumeEpoch)} spacing={0} alignment="center" ignoresSafeArea={{regions:'keyboard',edges:'bottom'}}><NavigationStack><WelcomeGate onOpenModule={(v:string)=>openDrawer(v,true)}/></NavigationStack><Spacer/>{mainBar}</VStack>
 const videoContent=stage==='detail'?detailView:(videoSub==='mine'?libView:browseView)
 const liveContent=liveSub==='source'?[liveView[0],liveView[1]]:[liveView[0],liveView[2]]
 const setContent=setSub==='version'?aboutView[0]:(setSub==='guide'?aboutView[1]:diagView)
@@ -5806,7 +5807,7 @@ const pikPage=(section:string)=><NavigationStack><List navigationTitle="网盘" 
 const setDrawerPage=<NavigationStack><List navigationTitle="设置" navigationBarTitleDisplayMode="inline" confirmationDialog={restoreDialog}>
 {setContent}
 </List></NavigationStack>
-return <ZStack alignment="bottomTrailing" simultaneousGesture={drawer===''?vpWelcomeSwipe(welcomeSwipeDown,welcomeSwipeLeft):undefined}>
+return <ZStack alignment="bottomTrailing" ignoresSafeArea={{regions:'keyboard',edges:'bottom'}} simultaneousGesture={drawer===''?vpWelcomeSwipe(welcomeSwipeDown,welcomeSwipeLeft):undefined}>
 {musicMounted?<ZStack frame={musicOpen?undefined:{width:1,height:1}} opacity={musicOpen?1:0.01}><MusicView diag={pushDiag} onBack={closeMusic} pauseSignal={musicPauseSignal} resumeSignal={musicResumeSignal} playerSignal={musicPlayerSignal} stopSignal={musicStopSignal} active={musicOpen} sourcesSignal={musicSourcesEpoch} onPlaybackState={setMusicFloat}/></ZStack>:null}
 {drawer===''?welcomePage:null}
 {drawer==='home'?drawerPage(videoPage,[BACK_ITEM,{value:'search',title:'搜索',icon:'magnifyingglass'},{value:'discover',title:'发现',icon:'safari'},{value:'follow',title:'追剧',icon:'heart'},{value:'mine',title:'我的',icon:'person'}],videoSub,(v:string)=>{

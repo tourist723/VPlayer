@@ -3,7 +3,7 @@
 // 播放地址来自用户自己导入的洛雪音源脚本；不内置任何音源。
 // 注意：本文件必须保持 JSX 写法，禁止空白压缩 / 转函数调用式元素创建——
 // Scripting 转译器不提供该全局，转完真机直接 ReferenceError 白屏。
-// 音悦 · Scripting 版
+// VPlayer 音乐 · Scripting 版
 // 发现 / 搜索 / 歌单 / 我的，五平台搜索（酷我/网易云/QQ/酷狗/咪咕），
 // 播放地址来自用户自己导入的洛雪音源脚本。
 import {Button,DragGesture,HStack,Image,LazyVGrid,List,Navigation,NavigationLink,NavigationStack,Picker,ProgressView,ScrollView,Section,Slider,Spacer,Text,TextField,Toggle,VStack,ZStack,useEffect,useRef,useState} from 'scripting'
@@ -116,7 +116,8 @@ export function VpBottomBar(props: any) {
   const barW = vpBottomBarWidth();
   const itemW = Math.floor((barW - 20) / Math.max(1, items.length));
   return (
-    <VStack padding={{ top: 6, bottom: 4 }}>
+    // 键盘唤起时底栏/小播放器固定屏幕底部被键盘遮住，不随键盘上移。
+    <VStack padding={{ top: 6, bottom: 4 }} ignoresSafeArea={{ regions: "keyboard", edges: "bottom" }}>
       <HStack spacing={0} padding={{ horizontal: 10, vertical: 8 }} frame={{ width: barW }} glassEffect={{ type: "rect", cornerRadius: 999 } as any}>
         {items.map((m: any) => (
           <Button key={m.value} buttonStyle="borderless" action={() => { if (!vpTapSuppressed()) props.onSelect(m.value); }}>
@@ -214,17 +215,80 @@ function grad(c1: string, c2: string): any {
   };
 }
 
-function Shortcut(props: { icon: string; label: string; c1: string; c2: string; action: () => void }) {
+// 歌单顶部三按钮拆成三个独立组件、各自硬编码 action，不共用通用组件/map/
+// 同构结构：此前三者同为一个 Shortcut 组件渲染，宿主保留同构元素的 action
+// 闭包时被最后渲染的「最近播放」覆盖，加 key 也没修好，点哪个都开最近播放。
+// 面板值读 panelRef 最新值（闭包里的 panel 会停在初值），再点一次收起。
+// 关键：三按钮同处一个 List 行，必须 buttonStyle="borderless" + 各自
+// contentShape 命中框；默认样式在 List 里整行是一个命中框（用户说的底部框），
+// 点哪都触发行内最后一个按钮（最近播放），拆组件/加 key 都修不好。
+function CreatePlaylistButton(props: any) {
   return (
-    <Button action={vpGuarded(props.action)}>
-      <VStack spacing={7}>
+    <Button
+      key="playlist-create-button"
+      buttonStyle="borderless"
+      action={vpGuarded(() => {
+        const next = props.panelRef.current === "create" ? "" : "create";
+        props.panelRef.current = next;
+        props.setPanel(next);
+      })}
+    >
+      <VStack spacing={7} frame={{ width: 84, height: 76 }} contentShape="rect">
         <Image
-          systemName={props.icon}
+          systemName="plus"
           foregroundStyle="white"
           frame={{ width: 50, height: 50 }}
-          background={grad(props.c1, props.c2)}
+          background={grad("#7C5CFF", "#5C8AFF")}
         />
-        <Text font={12} foregroundStyle={PRIMARY}>{props.label}</Text>
+        <Text font={12} fontWeight={props.active ? "bold" : "regular"} foregroundStyle={props.active ? ACCENT : PRIMARY}>新建歌单</Text>
+      </VStack>
+    </Button>
+  );
+}
+
+function ImportPlaylistButton(props: any) {
+  return (
+    <Button
+      key="playlist-import-button"
+      buttonStyle="borderless"
+      action={vpGuarded(() => {
+        const next = props.panelRef.current === "import" ? "" : "import";
+        props.panelRef.current = next;
+        props.setPanel(next);
+      })}
+    >
+      <VStack spacing={7} frame={{ width: 84, height: 76 }} contentShape="rect">
+        <Image
+          systemName="square.and.arrow.down"
+          foregroundStyle="white"
+          frame={{ width: 50, height: 50 }}
+          background={grad("#FF5C8A", "#FF8A5C")}
+        />
+        <Text font={12} fontWeight={props.active ? "bold" : "regular"} foregroundStyle={props.active ? ACCENT : PRIMARY}>导入歌单</Text>
+      </VStack>
+    </Button>
+  );
+}
+
+function RecentPlayButton(props: any) {
+  return (
+    <Button
+      key="playlist-recent-button"
+      buttonStyle="borderless"
+      action={vpGuarded(() => {
+        const next = props.panelRef.current === "recent" ? "" : "recent";
+        props.panelRef.current = next;
+        props.setPanel(next);
+      })}
+    >
+      <VStack spacing={7} frame={{ width: 84, height: 76 }} contentShape="rect">
+        <Image
+          systemName="clock.arrow.circlepath"
+          foregroundStyle="white"
+          frame={{ width: 50, height: 50 }}
+          background={grad("#2FBF9B", "#5CC8FF")}
+        />
+        <Text font={12} fontWeight={props.active ? "bold" : "regular"} foregroundStyle={props.active ? ACCENT : PRIMARY}>最近播放</Text>
       </VStack>
     </Button>
   );
@@ -232,7 +296,7 @@ function Shortcut(props: { icon: string; label: string; c1: string; c2: string; 
 
 function Chip(props: { title: string; icon?: string; action: () => void }) {
   return (
-    <Button action={vpGuarded(props.action)}>
+    <Button buttonStyle="borderless" action={vpGuarded(props.action)}>
       <HStack
         spacing={5}
         padding={{ horizontal: 13, vertical: 8 }}
@@ -475,7 +539,6 @@ function DiscoverPage(props: {
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [sourcePlatform, setSourcePlatform] = useState<Platform>("wy");
-  const [sourceOpen, setSourceOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -508,36 +571,19 @@ function DiscoverPage(props: {
       toolbar={exitToolbar(props.onExit)}
     >
       <VStack alignment="leading" spacing={20} padding={{ horizontal: 16, vertical: 10 }}>
-        <HStack spacing={8}>
-          <Chip title="推荐" icon="sparkles" action={() => setReloadKey(reloadKey + 1)} />
-          <NavigationLink destination={<ChartsPage platform={sourcePlatform} renderSong={props.renderSong} onPlayAll={props.onPlayAll} diag={props.diag} />}>
-            <HStack spacing={5} padding={{ horizontal: 13, vertical: 8 }} glassEffect={{ type: "rect", cornerRadius: 999 } as any}>
-              <Image systemName="chart.bar.fill" foregroundStyle={SECONDARY} />
-              <Text font={13} foregroundStyle={PRIMARY}>榜单</Text>
-            </HStack>
-          </NavigationLink>
-          <Chip title="歌单" icon="music.note.list" action={props.onGoLibrary} />
-          <Chip title={(SOURCE_PLATFORMS.find((sp) => sp.id === sourcePlatform) || SOURCE_PLATFORMS[0]).name} icon="waveform" action={() => setSourceOpen(!sourceOpen)} />
-          <Spacer />
-        </HStack>
-
-        {sourceOpen ? (
-          <Picker
-            title="源站"
-            pickerStyle="segmented"
-            value={sourcePlatform}
-            onChanged={(v: Platform) => {
-              setSourcePlatform(v);
-              setSourceOpen(false);
-            }}
-          >
-            <Text tag="wy">网易云</Text>
-            <Text tag="tx">QQ</Text>
-            <Text tag="kw">酷我</Text>
-            <Text tag="kg">酷狗</Text>
-            <Text tag="mg">咪咕</Text>
-          </Picker>
-        ) : null}
+        {/* 源站五站选择直接平铺（原推荐/榜单/歌单/源站四按钮已删，内容区本身即推荐/榜单/歌单） */}
+        <Picker
+          title="源站"
+          pickerStyle="segmented"
+          value={sourcePlatform}
+          onChanged={(v: Platform) => setSourcePlatform(v)}
+        >
+          <Text tag="wy">网易云</Text>
+          <Text tag="tx">QQ</Text>
+          <Text tag="kw">酷我</Text>
+          <Text tag="kg">酷狗</Text>
+          <Text tag="mg">咪咕</Text>
+        </Picker>
 
         {!props.hasSource ? (
           <VStack
@@ -752,6 +798,8 @@ function UserPlaylistDetailPage(props: {
   onPlayAll: (list: Song[]) => void;
   onRemoveSong: (pl: UserPlaylist, song: Song) => void;
   onDelete: (pl: UserPlaylist) => void;
+  // 系统歌单（收藏歌单）：自动生成、不可删除，移除歌曲即取消收藏。
+  system?: boolean;
 }) {
   const pl = props.playlist;
   return (
@@ -761,11 +809,13 @@ function UserPlaylistDetailPage(props: {
         {pl.songs.length > 0 ? (
           <Button title="播放全部" systemImage="play.fill" action={() => props.onPlayAll(pl.songs)} />
         ) : null}
-        <Button title="删除这个歌单" systemImage="trash" action={() => props.onDelete(pl)} />
+        {props.system ? null : (
+          <Button title="删除这个歌单" systemImage="trash" action={() => props.onDelete(pl)} />
+        )}
       </Section>
       <Section title="歌曲">
         {pl.songs.length === 0 ? (
-          <Text foregroundStyle={SECONDARY}>还没有歌曲，在歌曲右侧菜单里添加到这里</Text>
+          <Text foregroundStyle={SECONDARY}>{props.system ? "点歌曲旁边的爱心，收藏的歌会自动收进这里" : "还没有歌曲，在歌曲右侧菜单里添加到这里"}</Text>
         ) : (
           pl.songs.map((s) => (
             <HStack key={songKey(s)} spacing={6}>
@@ -791,12 +841,26 @@ function LibraryPage(props: {
   onImportLink: (text: string) => Promise<boolean>;
   onRemoveSong: (pl: UserPlaylist, song: Song) => void;
   onDeletePlaylist: (pl: UserPlaylist) => void;
+  // 收藏歌单里移除歌曲 = 取消收藏（收藏数据仍是唯一数据源，不另存一份）。
+  onRemoveFavorite: (song: Song) => void;
   onClearHistory: () => void;
   onExit: () => void;
 }) {
   const [newName, setNewName] = useState("");
   const [link, setLink] = useState("");
   const [importing, setImporting] = useState(false);
+  // 顶部三按钮展开的面板（新建/导入/最近播放），再点一次收起；平时只看歌单列表，
+  // 输入框不常驻占屏（旧版新建/导入/收藏/历史四段平铺，歌单列表被挤在中间）。
+  const [panel, setPanel] = useState("");
+  // 面板值同步进 ref：宿主保留同 key 元素首次渲染的 action 闭包，闭包里的
+  // panel 会停在初值，toggle 判断必须读 ref 里的最新值。
+  const panelRef = useRef("");
+  // 三按钮各自硬编码展开哪个面板（见 CreatePlaylistButton 等独立组件），
+  // 这里不再有共用的 togglePanel(v) 传参入口，避免同构闭包串扰。
+  // 收藏歌曲自动成一个收藏歌单置顶：数据直接读 favorites，收藏/取消即时同步，
+  // 不落盘成普通歌单，避免两份数据不一致、备份还原也要多对一份。
+  const favPlaylist: UserPlaylist = { id: "__favorites", name: "我喜欢的音乐", songs: props.favorites, createdAt: 0 };
+  const allPlaylists = [favPlaylist, ...props.playlists];
   return (
     <List
       navigationTitle="歌单"
@@ -810,85 +874,115 @@ function LibraryPage(props: {
         </Section>
       ) : null}
 
-      <Section title="新建歌单">
-        <HStack spacing={8}><TextField title="新歌单名" prompt="例如：通勤路上" value={newName} onChanged={setNewName} /><ClearButton show={!!newName} action={() => setNewName("")} /></HStack>
-        <Button
-          title="新建歌单"
-          systemImage="plus.circle"
-          action={() => {
-            if (newName.trim()) {
-              props.onCreate(newName.trim());
-              setNewName("");
-            }
-          }}
-        />
-        {props.playlists.map((pl) => (
-          <NavigationLink
-            key={pl.id}
-            destination={
-              <UserPlaylistDetailPage
-                playlist={pl}
-                renderSong={props.renderSong}
-                onPlayAll={props.onPlayAll}
-                onRemoveSong={props.onRemoveSong}
-                onDelete={props.onDeletePlaylist}
-              />
-            }
-          >
-            <HStack spacing={10}>
-              <Image systemName="music.note.list" foregroundStyle={SECONDARY} />
-              <VStack alignment="leading" spacing={2}>
-                <Text>{pl.name}</Text>
-                <Text font={13} foregroundStyle={SECONDARY}>{`${pl.songs.length} 首`}</Text>
-              </VStack>
-              <Spacer />
-              {/* 本行在 List 内，NavigationLink 自带系统展开箭头，
-                  不再自绘 chevron.right，否则右侧出现两个箭头。 */}
-            </HStack>
-          </NavigationLink>
-        ))}
+      <Section>
+        <HStack spacing={0}>
+          <Spacer />
+          <CreatePlaylistButton key="create" active={panel === "create"} panelRef={panelRef} setPanel={setPanel} />
+          <Spacer />
+          <ImportPlaylistButton key="import" active={panel === "import"} panelRef={panelRef} setPanel={setPanel} />
+          <Spacer />
+          <RecentPlayButton key="recent" active={panel === "recent"} panelRef={panelRef} setPanel={setPanel} />
+          <Spacer />
+        </HStack>
       </Section>
 
-      <Section title="导入平台歌单">
-        <Text foregroundStyle={SECONDARY}>粘贴网易云或 QQ 音乐的歌单链接（含短链/分享文案），导入为我的歌单</Text>
-        <HStack spacing={8}><TextField title="歌单链接" prompt="粘贴歌单链接或分享文案" value={link} onChanged={setLink} /><ClearButton show={!!link} action={() => setLink("")} /></HStack>
-        <Button
-          title={importing ? "导入中…" : "导入歌单"}
-          systemImage="square.and.arrow.down"
-          action={async () => {
-            if (!link.trim() || importing) return;
-            setImporting(true);
-            try {
-              // 只有导入成功才清空；失败保留原文方便改链接重试（旧写法无条件
-              // 清空，解析失败时链接直接消失，看起来像点了没生效）。
-              if (await props.onImportLink(link.trim())) setLink("");
-            } finally {
-              setImporting(false);
-            }
-          }}
-        />
-      </Section>
+      {panel === "create" ? (
+        <Section title="新建歌单">
+          <HStack spacing={8}><TextField title="新歌单名" prompt="例如：通勤路上" value={newName} onChanged={setNewName} /><ClearButton show={!!newName} action={() => setNewName("")} /></HStack>
+          <Button
+            title="新建歌单"
+            systemImage="plus.circle"
+            action={() => {
+              if (newName.trim()) {
+                props.onCreate(newName.trim());
+                setNewName("");
+                panelRef.current = ""; setPanel("");
+              }
+            }}
+          />
+        </Section>
+      ) : null}
 
-      <Section title={`收藏（${props.favorites.length}）`}>
-        {props.favorites.length > 0 ? (
-          <Button title="播放全部收藏" systemImage="play.fill" action={() => props.onPlayAll(props.favorites)} />
-        ) : null}
-        {props.favorites.length === 0 ? (
-          <Text foregroundStyle={SECONDARY}>点歌曲旁边的爱心收藏到这里</Text>
-        ) : (
-          props.favorites.map((s) => props.renderSong(s, props.favorites))
-        )}
-      </Section>
+      {panel === "import" ? (
+        <Section title="导入平台歌单">
+          <Text foregroundStyle={SECONDARY}>粘贴网易云或 QQ 音乐的歌单链接（含短链/分享文案），导入为我的歌单</Text>
+          <HStack spacing={8}><TextField title="歌单链接" prompt="粘贴歌单链接或分享文案" value={link} onChanged={setLink} /><ClearButton show={!!link} action={() => setLink("")} /></HStack>
+          <Button
+            title={importing ? "导入中…" : "导入歌单"}
+            systemImage="square.and.arrow.down"
+            action={async () => {
+              if (!link.trim() || importing) return;
+              setImporting(true);
+              try {
+                // 只有导入成功才清空并收起；失败保留原文方便改链接重试（旧写法
+                // 无条件清空，解析失败时链接直接消失，看起来像点了没生效）。
+                if (await props.onImportLink(link.trim())) {
+                  setLink("");
+                  panelRef.current = ""; setPanel("");
+                }
+              } finally {
+                setImporting(false);
+              }
+            }}
+          />
+        </Section>
+      ) : null}
 
-      <Section title={`最近播放（${props.history.length}）`}>
-        {props.history.length > 0 ? (
-          <Button title="清空播放历史" systemImage="trash" action={props.onClearHistory} />
-        ) : null}
-        {props.history.length === 0 ? (
-          <Text foregroundStyle={SECONDARY}>播放过的歌会出现在这里</Text>
-        ) : (
-          props.history.slice(0, 50).map((s) => props.renderSong(s, props.history))
-        )}
+      {panel === "recent" ? (
+        <Section title={`最近播放（${props.history.length}）`}>
+          {props.history.length > 0 ? (
+            <Button title="清空播放历史" systemImage="trash" action={props.onClearHistory} />
+          ) : null}
+          {props.history.length === 0 ? (
+            <Text foregroundStyle={SECONDARY}>播放过的歌会出现在这里</Text>
+          ) : (
+            props.history.slice(0, 50).map((s) => props.renderSong(s, props.history))
+          )}
+        </Section>
+      ) : null}
+
+      <Section title={`我的歌单（${allPlaylists.length}）`}>
+        {allPlaylists.map((pl) => {
+          const isFavPlaylist = pl.id === "__favorites";
+          const cover = pl.songs.length > 0 ? pl.songs[0].img || "" : "";
+          return (
+            <NavigationLink
+              key={pl.id}
+              destination={
+                <UserPlaylistDetailPage
+                  playlist={pl}
+                  renderSong={props.renderSong}
+                  onPlayAll={props.onPlayAll}
+                  onRemoveSong={isFavPlaylist ? (_pl, song) => props.onRemoveFavorite(song) : props.onRemoveSong}
+                  onDelete={props.onDeletePlaylist}
+                  system={isFavPlaylist}
+                />
+              }
+            >
+              <HStack spacing={12} padding={{ vertical: 4 }}>
+                {cover ? (
+                  <Cover url={cover} size={56} />
+                ) : (
+                  <Image
+                    systemName={isFavPlaylist ? "heart.fill" : "music.note.list"}
+                    foregroundStyle="white"
+                    frame={{ width: 56, height: 56 }}
+                    background={isFavPlaylist ? grad("#FF5C8A", "#FF3B5C") : grad("#7C5CFF", "#5C8AFF")}
+                  />
+                )}
+                <VStack alignment="leading" spacing={3}>
+                  <Text font={16} fontWeight="semibold" foregroundStyle={PRIMARY} lineLimit={1}>{pl.name}</Text>
+                  <Text font={13} foregroundStyle={SECONDARY} lineLimit={1}>
+                    {isFavPlaylist ? `${pl.songs.length} 首 · 收藏的歌曲都在这里` : `${pl.songs.length} 首`}
+                  </Text>
+                </VStack>
+                <Spacer />
+                {/* 本行在 List 内，NavigationLink 自带系统展开箭头，
+                    不再自绘 chevron.right，否则右侧出现两个箭头。 */}
+              </HStack>
+            </NavigationLink>
+          );
+        })}
       </Section>
     </List>
   );
@@ -901,14 +995,20 @@ function ProfilePage(props: {
   importing: boolean;
   status: string;
   onImportUrl: (url: string) => Promise<void>;
-  onImportCode: (code: string) => Promise<void>;
   onToggleSource: (meta: LxSourceMeta, enabled: boolean) => void;
   onDeleteSource: (meta: LxSourceMeta) => void;
   onClearHistory: () => void;
   onExit: () => void;
 }) {
   const [url, setUrl] = useState("");
-  const [code, setCode] = useState("");
+  // 音源只保留从地址导入：点「导入音源」直接展开地址输入框，不再二选一抽屉。
+  // 粘贴脚本入口已删（备份还原的正文导入走 music.ts，不受影响）。
+  const [importOpen, setImportOpen] = useState(false);
+  const importOpenRef = useRef(false);
+  // 音源卡片默认折叠只显名称+版本，点行展开作者/平台/描述/删除；展开集合走 ref
+  // 防宿主旧 action 闭包读到旧集合（同歌单三按钮教训）。
+  const [expandedSources, setExpandedSources] = useState<string[]>([]);
+  const expandedRef = useRef<string[]>([]);
   // 删除音源必须二次确认：卡片整行点击不删除（List 行内按钮曾整卡触发误删）
   const [pendingDelete, setPendingDelete] = useState<LxSourceMeta | null>(null);
   return (
@@ -939,7 +1039,7 @@ function ProfilePage(props: {
             background={grad("#7C5CFF", "#FF5C8A")}
           />
           <VStack alignment="leading" spacing={3}>
-            <Text font={18} fontWeight="bold" foregroundStyle={PRIMARY}>音悦</Text>
+            <Text font={18} fontWeight="bold" foregroundStyle={PRIMARY}>VPlayer 音乐</Text>
             <Text font={12} foregroundStyle={SECONDARY}>
               {`已导入 ${props.sources.length} 个音源 · 音质 ${props.quality}`}
             </Text>
@@ -947,65 +1047,8 @@ function ProfilePage(props: {
           <Spacer />
         </HStack>
       </Section>
-      <Section title="音源管理">
-        {props.sources.length === 0 ? (
-          <Text foregroundStyle={SECONDARY}>还没有导入任何音源</Text>
-        ) : (
-          props.sources.map((m) => (
-            <VStack key={m.id} alignment="leading" spacing={6}>
-              <Toggle
-                title={`${m.name}${m.version ? ` v${m.version}` : ""}`}
-                value={m.enabled}
-                onChanged={(v: boolean) => props.onToggleSource(m, v)}
-              />
-              <Text font={13} foregroundStyle={SECONDARY}>
-                {`${m.author ? `作者 ${m.author} · ` : ""}支持 ${m.platforms.map((p) => PLATFORM_NAMES[p as Platform] || p).join(" / ") || "未知平台"}`}
-              </Text>
-              {m.description ? (
-                <Text font={13} foregroundStyle={SECONDARY}>{m.description}</Text>
-              ) : null}
-              <Button title="删除这个音源" systemImage="trash" buttonStyle="bordered" role="destructive" action={() => setPendingDelete(m)} />
-            </VStack>
-          ))
-        )}
-        {props.status ? <Text foregroundStyle={SECONDARY}>{props.status}</Text> : null}
-      </Section>
 
-      <Section title="从地址导入">
-        <HStack spacing={8}><TextField title="脚本地址" prompt="https://…/latest.js" value={url} onChanged={setUrl} /><ClearButton show={!!url} action={() => setUrl("")} /></HStack>
-        <Button
-          title={props.importing ? "导入中…" : "下载并导入"}
-          systemImage="square.and.arrow.down"
-          action={() => {
-            if (url.trim()) props.onImportUrl(url.trim());
-          }}
-        />
-        <Text font={13} foregroundStyle={SECONDARY}>
-          填入你自己的音源脚本地址。再次导入同一地址会更新它。
-        </Text>
-      </Section>
-
-      <Section title="粘贴脚本导入">
-        <HStack spacing={8}>
-          <TextField
-            title="脚本内容"
-            prompt="把音源 .js 的全部内容粘贴到这里"
-            value={code}
-            onChanged={setCode}
-          />
-          <ClearButton show={!!code} action={() => setCode("")} />
-        </HStack>
-        <Button
-          title={props.importing ? "导入中…" : "导入粘贴的脚本"}
-          systemImage="doc.on.clipboard"
-          action={async () => {
-            if (!code.trim()) return;
-            await props.onImportCode(code);
-            setCode("");
-          }}
-        />
-      </Section>
-
+      {/* 播放设置移到最上方：音质是日常最常调的，不该埋在导入区下面。 */}
       <Section title="播放设置">
         <Picker title="优先音质" pickerStyle="segmented" value={props.quality} onChanged={props.setQuality}>
           <Text tag="128k">128k</Text>
@@ -1017,6 +1060,76 @@ function ProfilePage(props: {
           音源不支持所选音质时会自动降到它支持的最高一档。多个音源按列表顺序依次尝试。
         </Text>
         <Button title="清空播放历史" systemImage="trash" action={props.onClearHistory} />
+      </Section>
+
+      <Section title="音源管理">
+        {props.sources.length === 0 ? (
+          <Text foregroundStyle={SECONDARY}>还没有导入任何音源</Text>
+        ) : (
+          props.sources.map((m) => {
+            const expanded = expandedSources.indexOf(m.id) >= 0;
+            return (
+            <VStack key={m.id} alignment="leading" spacing={6}>
+              <HStack spacing={8}>
+                <Button key={`expand-${m.id}`} buttonStyle="plain" action={vpGuarded(() => {
+                  const cur = expandedRef.current;
+                  const next = cur.indexOf(m.id) >= 0 ? cur.filter((x) => x !== m.id) : [...cur, m.id];
+                  expandedRef.current = next;
+                  setExpandedSources(next);
+                })}>
+                  <HStack spacing={6} contentShape="rect">
+                    <Text font={16} foregroundStyle={PRIMARY} lineLimit={1}>{`${m.name}${m.version ? ` v${m.version}` : ""}`}</Text>
+                    <Image systemName={expanded ? "chevron.up" : "chevron.down"} foregroundStyle={SECONDARY} />
+                  </HStack>
+                </Button>
+                <Spacer />
+                <Toggle title="" value={m.enabled} onChanged={(v: boolean) => props.onToggleSource(m, v)} />
+              </HStack>
+              {expanded ? (
+                <VStack alignment="leading" spacing={6}>
+                  <Text font={13} foregroundStyle={SECONDARY}>
+                    {`${m.author ? `作者 ${m.author} · ` : ""}支持 ${m.platforms.map((p) => PLATFORM_NAMES[p as Platform] || p).join(" / ") || "未知平台"}`}
+                  </Text>
+                  {m.description ? (
+                    <Text font={13} foregroundStyle={SECONDARY}>{m.description}</Text>
+                  ) : null}
+                  <Button title="删除这个音源" systemImage="trash" buttonStyle="bordered" role="destructive" action={() => setPendingDelete(m)} />
+                </VStack>
+              ) : null}
+            </VStack>
+            );
+          })
+        )}
+        {/* 自绘居中按钮：borderedProminent 的 title+systemImage 图标槽挤偏文字（真机不居中），
+            改 borderless + 双 Spacer，图标文字整体居中；外层 HStack 双 Spacer 让按钮在行内居中。 */}
+        <HStack spacing={0}>
+          <Spacer />
+          <Button buttonStyle="borderless" action={vpGuarded(() => { importOpenRef.current = !importOpenRef.current; setImportOpen(importOpenRef.current); })}>
+            <HStack alignment="center" spacing={6} frame={{ width: 220, height: 44 }} contentShape="rect" background={{ style: ACCENT, shape: { type: "rect", cornerRadius: 999 } } as any}>
+              <Spacer />
+              <Image systemName="square.and.arrow.down" foregroundStyle="#FFFFFF" />
+              <Text font={16} fontWeight="semibold" foregroundStyle="#FFFFFF" lineLimit={1}>导入音源</Text>
+              <Spacer />
+            </HStack>
+          </Button>
+          <Spacer />
+        </HStack>
+        {importOpen ? (
+          <VStack alignment="leading" spacing={8}>
+            <HStack spacing={8}><TextField title="脚本地址" prompt="https://…/latest.js" value={url} onChanged={setUrl} /><ClearButton show={!!url} action={() => setUrl("")} /></HStack>
+            <Button
+              title={props.importing ? "导入中…" : "下载并导入"}
+              systemImage="square.and.arrow.down"
+              action={() => {
+                if (url.trim()) props.onImportUrl(url.trim());
+              }}
+            />
+            <Text font={13} foregroundStyle={SECONDARY}>
+              填入你自己的音源脚本地址。再次导入同一地址会更新它。
+            </Text>
+          </VStack>
+        ) : null}
+        {props.status ? <Text foregroundStyle={SECONDARY}>{props.status}</Text> : null}
       </Section>
 
     </List>
@@ -1935,6 +2048,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
     }
   }
 
+  // 粘贴脚本导入入口已删，此函数保留给正文导入复用（备份还原走 music.ts 的 importMusicSources）。
   async function importCode(code: string) {
     if (importing) return;
     setImporting(true);
@@ -2050,7 +2164,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
     <ZStack key={value} frame={page === value ? undefined : { width: 1, height: 1 }} opacity={page === value ? 1 : 0.01}>{content}</ZStack>
   );
   return (
-    <ZStack fullScreenCover={{
+    <ZStack ignoresSafeArea={{ regions: "keyboard", edges: "bottom" }} fullScreenCover={{
             isPresented: showPlayer,
             onChanged: setShowPlayer,
             content: (
@@ -2212,6 +2326,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
                         persistPlaylists(playlists.filter((p) => p.id !== pl.id));
                         setStatus(`已删除歌单「${pl.name}」`);
                       }}
+                      onRemoveFavorite={(song) => toggleFav(song)}
                       onClearHistory={() => {
                         persistHistory([]);
                         setStatus("播放历史已清空");
@@ -2229,7 +2344,6 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
                       status={status}
                       onExit={exitApp}
                       onImportUrl={importUrl}
-                      onImportCode={importCode}
                       onToggleSource={(meta, enabled) => {
                         const metas = sources.map((m) => (m.id === meta.id ? { ...m, enabled } : m));
                         saveMetas(metas);

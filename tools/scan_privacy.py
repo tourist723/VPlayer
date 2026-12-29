@@ -66,6 +66,8 @@ PATTERNS = [
     ("直播聚合项目", re.compile(r"(?i)iptv-org|burningc4|chinese-iptv|freetv|iptv-web|wangjiayun"), "写明了第三方直播聚合项目"),
     ("社区渠道扩展", re.compile(r"(?i)\btelegram\b|t\.me/|TG\s*群|\u9b54\u8681"), "第三方社区/群组渠道名"),
     ("音源名", re.compile(r"(?i)\u661f\u6d77\u97f3\u6e90|fish\s*\u97f3\u6e90|lx-music|\u843d\u96ea\u97f3\u6e90"), "写明了具体第三方音源"),
+    # 音乐模块已并入 VPlayer，旧独立脚本名在 UI/注释/文档里一律不许再出现。
+    ("旧音乐脚本名", re.compile(r"(?i)\u97f3\u60a6|\u0079\u0069\u006e\u0079\u0075\u0065"), "已并入 VPlayer 的旧音乐脚本名痕迹"),
     # 网盘协议域名可保留，真实分享 ID（长串）不可；测试夹具用短 ID。
     ("网盘分享链接", re.compile(r"mypikpak\.(?:com|net)/s/[A-Za-z0-9_-]{10,}"), "真实网盘分享链接"),
     ("磁链", re.compile(r"magnet:\?xt=urn:btih:[0-9a-fA-F]{40}"), "真实磁力链接（顺序夹具除外）"),
@@ -160,7 +162,7 @@ ALLOW = [
     # shim 对外声明的 __version__ 要与真实库对齐，不是开发期版本号
     re.compile(r"__version__"),
     # 当前正式发布版本号（定版后同步更新此行），不是开发期版本号
-    re.compile(r"1\.(?:1\.[01]|2\.0)"),
+    re.compile(r"1\.(?:1\.[01]|2\.[01])"),
     # 磁链顺序夹具（0123…/89ab…）是形态测试，不是真实资源
     re.compile(r"btih:(?:0123456789abcdef|89abcdef0123456789)"),
 ]
@@ -173,6 +175,7 @@ NAME_PATTERNS = [
     ("旧模块名", re.compile(r"zhanyuan", re.I), "文件名里还带着旧模块名"),
     ("私有工程名", re.compile(r"videohub-scripting", re.I), "文件名里还带着私有工程名"),
     ("第三方项目名", re.compile(r"hmtomato|wanyuan|iptv-org|burningc4|freetv|telegram", re.I), "文件名里带着第三方项目名"),
+    ("旧音乐脚本名", re.compile(r"\u97f3\u60a6|\u0079\u0069\u006e\u0079\u0075\u0065", re.I), "文件名里带着已并入 VPlayer 的旧音乐脚本名"),
     ("截图文件名", re.compile(r"IMG_\d{3,}|photo-[0-9A-Fa-f-]{8,}", re.I), "文件名是截图原名"),
 ]
 

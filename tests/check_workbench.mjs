@@ -137,7 +137,7 @@ check('内置示例源：离线、无真实站点', () => {
 })
 
 check('版本与文档口径一致', () => {
-  must(/const VER='1\.2\.0'/.test(index), 'VER 不是 1.2.0')
+  must(/const VER='1\.2\.1'/.test(index), 'VER 不是 1.2.1')
   must(/const BETA=false/.test(index), 'BETA 没关掉（界面会显示「测试版」）')
   must(scriptJson.version === VER_OF_INDEX, 'script.json 版本与 index.tsx 不一致')
   must(scriptJson.description === '在 iPhone / iPad 的 Scripting 里运行的媒体播放工作台：视频源搜索播放、音乐、直播与网盘分享缓存；不含任何内容与真实站点源', 'script.json 描述没跟上本版')
@@ -285,8 +285,8 @@ check('统一底部栏：主栏/各模块子栏/音乐同规格 返回/发现/�
   must(mv.includes('props.pauseSignal') && mv.includes('主界面播放其他音频，音乐已暂停'), '其他音频触发时音乐没有暂停')
   must(index.includes('sourcesSignal={musicSourcesEpoch}') && index.includes('setMusicSourcesEpoch((v:number)=>v+1)'), '还原后没有通知音乐视图刷新音源列表')
   must(mv.includes('props.sourcesSignal') && mv.includes('还原后音乐源列表已刷新'), '音乐视图收到还原信号没有重读音源列表')
-  must(mv.includes('SOURCE_PLATFORMS.find') && !mv.includes('音源 · ${PLATFORM_NAMES'), '音源按钮没有只显示源站名称')
-  must((mv.match(/ClearButton/g)||[]).length>=6 && (index.match(/<VpSearch /g)||[]).length>=8 && index.includes('systemName="xmark.circle.fill"'), '输入框没有一键清除 ×（自绘标签扩命中框）')
+  must(!mv.includes('sourceOpen') && !mv.includes('<Chip title="推荐"') && !mv.includes('<Chip title="歌单"') && mv.includes('<Text tag="wy">网易云</Text>') && mv.includes('<Text tag="mg">咪咕</Text>'), '发现页四按钮未删/源站五站未平铺')
+  must((mv.match(/ClearButton/g)||[]).length>=5 && (index.match(/<VpSearch /g)||[]).length>=8 && index.includes('systemName="xmark.circle.fill"'), '输入框没有一键清除 ×（自绘标签扩命中框）')
   must(index.includes('function WelcomeGate') && index.includes('欢迎使用 VPlayer') && index.includes('mainBar') && index.includes('openDrawer(v,true)') && index.includes("drawer==='home'") && index.includes("title:'发现'") && index.includes("title:'追剧'") && index.includes("title:'频道'") && index.includes("title:'文件'") && index.includes("title:'通用'") && index.includes('closeDrawer'), '各模块抽屉子 tab 缺失（视频发现搜索追剧我的/直播频道收藏源/网盘文件收藏缓存/设置通用数据关于）')
   must(index.includes("const [drawer,setDrawer]=useState('')") && index.includes("const drawerRef=useRef('')") && index.includes('选择一个模块进入') && index.includes('const mainBar=<VpBottomBar items={WELCOME_MODULES} selected=""'), '启动须停欢迎页不选中任何模块；统一底部栏五模块直达')
   must(!index.includes('<Tab title="欢迎"') && !index.includes('value="hub"') && index.includes('const welcomePage=') && (index.match(/<WelcomeGate /g)||[]).length===1 && !index.includes('启动不会自动进入任何模块'), '主导航不得用六 tab 系统 TabView（溢出更多合并网盘/设置）；欢迎页单页工具栏只一份；不得保留启动说明段')
@@ -296,7 +296,7 @@ check('统一底部栏：主栏/各模块子栏/音乐同规格 返回/发现/�
   must(mv.includes('{miniPlayer}') && mv.includes('height: 52'), '音乐 miniPlayer 须定高定宽挂统一栏上方')
   must(mv.includes('musicPage("discover"') && mv.includes('opacity={page === value ? 1 : 0.01}'), '音乐子页须常驻叠放保状态')
   must(index.includes('musicCloseAtRef') && index.includes("drawer===''?welcomePage:null"), '返回须回欢迎页')
-  must(mv.includes('SOURCE_PLATFORMS') && mv.includes('platformPlaylists(sourcePlatform') && mv.includes('PLATFORM_CHARTS[sourcePlatform]'), '发现页音源按钮没有展开源站列表并按源站加载推荐/榜单')
+  must(mv.includes('SOURCE_PLATFORMS') && mv.includes('platformPlaylists(sourcePlatform') && mv.includes('PLATFORM_CHARTS[sourcePlatform]'), '发现页源站平铺没有按源站加载推荐/榜单')
   must(!mv.includes('<Section title="关于">'), '音乐内关于版本介绍没有删除')
   const mt=read('music.ts')
   must(mt.includes('app.c.nf.migu.cn/bmw/search/song') && mt.includes('s.songname') && mt.includes('s.albummid'), '咪咕新搜索接口/QQ旧字段解析没有修复')
@@ -430,6 +430,43 @@ check('歌单行只一个展开箭头：List 内 NavigationLink 不再自绘 che
   must(mv.includes('不再自绘 chevron.right，否则右侧出现两个箭头'), '歌单行缺双箭头防回归注释')
 })
 
+check('歌单页仿网易云：三按钮展开面板+收藏歌单置顶，音源导入合并、播放设置上移', () => {
+  const mv = read('music_view.tsx')
+  const lib = mv.slice(mv.indexOf('function LibraryPage'), mv.indexOf('function ProfilePage'))
+  const prof = mv.slice(mv.indexOf('function ProfilePage'), mv.indexOf('function PlayerPage'))
+  // 顶部三按钮在歌单列表上方，点击展开对应面板（输入区不常驻）
+  for (const label of ['新建歌单', '导入歌单', '最近播放']) must(mv.includes('>' + label + '</Text>'), '歌单页缺顶部按钮 ' + label)
+  must(lib.indexOf('<CreatePlaylistButton') < lib.indexOf('我的歌单（'), '三按钮不在歌单列表上方')
+  must(lib.includes('panel === "create"') && lib.includes('panel === "import"') && lib.includes('panel === "recent"'), '新建/导入/最近播放不是点击展开面板')
+  // 收藏歌曲自动成收藏歌单置顶，数据直读 favorites 不另存
+  must(lib.includes('name: "我喜欢的音乐", songs: props.favorites'), '收藏歌单没有直读 favorites')
+  must(lib.includes('const allPlaylists = [favPlaylist, ...props.playlists]'), '收藏歌单没有置顶')
+  must(lib.includes('onRemoveFavorite') && mv.includes('onRemoveFavorite={(song) => toggleFav(song)}'), '收藏歌单移除没有接取消收藏')
+  must(!lib.includes('播放全部收藏'), '旧收藏平铺段还在')
+  // 歌单行封面+名+首数
+  must(lib.includes('<Cover url={cover} size={56} />') && lib.includes('首 · 收藏的歌曲都在这里'), '歌单行缺封面/首数')
+  // 音源导入合并一个按钮二选一，播放设置在音源管理上方
+  must(prof.includes('>导入音源</Text>') && prof.includes('importOpen') && !prof.includes('粘贴脚本导入') && !prof.includes('importMode'), '音源导入应只保留地址导入、直接展开输入框')
+  // 三按钮须是三个独立组件、各自硬编码 action：共用同构组件时宿主保留的
+  // action 闭包被最后渲染的「最近播放」覆盖，加 key 也修不好（真机已验证）。
+  must(!mv.includes('function Shortcut') && !lib.includes('<Shortcut'), '歌单三按钮不得共用 Shortcut 同构组件')
+  for (const [comp, panelName] of [['CreatePlaylistButton', 'create'], ['ImportPlaylistButton', 'import'], ['RecentPlayButton', 'recent']]) {
+    const body = mv.slice(mv.indexOf('function ' + comp), mv.indexOf('function ' + comp) + 900)
+    must(body.includes('props.panelRef.current === "' + panelName + '"') && body.includes(': "' + panelName + '"'), comp + ' 未硬编码自己的面板 ' + panelName)
+    must(lib.includes('<' + comp + ' '), '歌单页未独立渲染 ' + comp)
+  }
+  must(!lib.includes('togglePanel("'), '歌单三按钮不得再走共用 togglePanel 传参')
+  // 三按钮同处一个 List 行：默认 buttonStyle 整行一个命中框，点哪都触发
+  // 行内最后一个按钮；必须 borderless + 各自 contentShape 独立命中框。
+  for (const comp of ['CreatePlaylistButton', 'ImportPlaylistButton', 'RecentPlayButton']) {
+    const body = mv.slice(mv.indexOf('function ' + comp), mv.indexOf('function ' + comp) + 900)
+    must(body.includes('buttonStyle="borderless"') && body.includes('contentShape="rect"'), comp + ' 缺 borderless/独立命中框，List 整行命中会串按钮')
+  }
+  must(!prof.includes('<Section title="从地址导入">') && !prof.includes('<Section title="粘贴脚本导入">'), '旧导入平铺段还在')
+  must(prof.includes('expandedSources') && prof.includes('chevron.down') && prof.includes('expanded ? ('), '音源卡片须默认折叠只显名称版本、点击展开')
+  must(prof.indexOf('title="播放设置"') > 0 && prof.indexOf('title="播放设置"') < prof.indexOf('title="音源管理"'), '播放设置不在音源管理上方')
+})
+
 check('编译保守口径：无新式构造、根文件数与行长不超基线', () => {
   const files = ['index.tsx','music_view.tsx','pikpak_view.tsx','share.ts','music.ts','bridge.ts','cms.ts','pikpak_cache.ts','pikpak_host.ts']
   for (const f of files) {
@@ -487,6 +524,13 @@ check('进度按任务隔离：搜索只在视频页一份、还原只在版本�
   must(idx.includes('const sp=progressMap.search'), '搜索行未只读 search')
   must((idx.match(/progressMap\.version\?<VpProgress/g) || []).length === 1, '版本页进度条未只读 version')
   must(!idx.includes('<VpProgress label={progressMap.search'), '搜索进度又画成进度条（双显）')
+})
+
+check('键盘唤起底栏不随动：根容器忽略键盘安全区', () => {
+  const idx = read('index.tsx'), mus = read('music_view.tsx')
+  // 真机：音乐搜索唤起键盘，底部子 tab 栏+小播放器被顶到键盘上方。
+  must((idx.match(/ignoresSafeArea=\{\{regions:'keyboard',edges:'bottom'\}\}/g) || []).length >= 3, 'index 根/抽屉/欢迎页未忽略键盘安全区')
+  must((mus.match(/ignoresSafeArea=\{\{ regions: "keyboard", edges: "bottom" \}\}/g) || []).length >= 2, '音乐根/底栏未忽略键盘安全区')
 })
 
 let failed = 0
