@@ -1,6 +1,6 @@
 // 选集标签规范化的离线校验：直接跑 share.ts（原 labels）（Node 22 strip-types），不依赖 iOS。
 // 用法：node tests/check_labels.mjs
-import {epLabel, lineLabel, epLabels, epGrid, EP_COLS, EP_W, EP_PAGE, EP_COLS_WIDE, EP_PAGE_WIDE} from '../share.ts'
+import {epLabel, lineLabel, epLabels, epArrange, epGrid, EP_COLS, EP_W, EP_PAGE, EP_COLS_WIDE, EP_PAGE_WIDE} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -94,6 +94,15 @@ check('剧集网格按设备：手机 4列/48集，iPad 8列/96集', () => {
   if (pad.w < EP_W) throw new Error('iPad 按钮宽不应小于手机')
   if (pad.cols * pad.w + (pad.cols - 1) * 8 > 820 - 32) throw new Error('iPad 网格超宽')
   eq(epGrid(1180).page, EP_PAGE_WIDE, '大 iPad 每页')
+})
+
+check('集数自动重排：去重、升序、番外靠后、电影标签不动', () => {
+  const mk = (name, id) => ({name, id: id || name, flag: 'l1'})
+  const arranged = epArrange([mk('第3集'), mk('番外篇'), mk('第1集'), mk('第2集'), mk('第2集'), mk('第10集')])
+  eq(arranged.map(e => e.name).join('|'), '第1集|第2集|第3集|第10集|番外篇', '重排结果')
+  const movie = epArrange([mk('HD国语'), mk('HD中文字')])
+  eq(movie.map(e => e.name).join('|'), 'HD国语|HD中文字', '无集号保持原序')
+  eq(epLabel('第12集 风起云涌完整标题', 0), '第12集', '长标题提取集号')
 })
 
 let passed = 0

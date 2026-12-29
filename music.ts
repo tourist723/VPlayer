@@ -300,9 +300,17 @@ export const CHARTS = [
   { id: "2884035", name: "原创榜" },
 ];
 export async function wyPlaylistSongs(id) {
-  const j = await httpJson(`https://music.163.com/api/v6/playlist/detail?id=${id}&n=1000`, {
+  const j = await httpJson(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(String(id || ""))}&n=1000`, {
     headers: { Referer: "https://music.163.com/" },
   });
+  // 接口明确报错（歌单不存在/未公开等）要带错误码抛出，不能伪装成空歌单，
+  // 否则导入侧只看到「没生效」，诊断日志也无从判断是链接错还是接口拒。
+  const code = Number(j?.code);
+  if (code && code !== 200) {
+    const err: any = new Error(`网易云歌单接口返回 ${code}，歌单可能不存在或未公开`);
+    err.code = `wy-${code}`;
+    throw err;
+  }
   const pl = j.playlist || {};
   let tracks = pl.tracks || [];
   // v6 详情 tracks 只回前 10 首（实测 trackCount=24 只回 10），数量对不上；
@@ -341,13 +349,197 @@ export async function wyPlaylistSongs(id) {
   });
   return { name: pl.name || "歌单", img: https(pl.coverImgUrl || ""), songs, trackCount: pl.trackCount || songs.length };
 }
+// 歌单分享链接解析。真实分享形态远不止桌面版 playlist?id= 一种：
+// 网易云有 y.music.163.com/m/playlist、#/playlist、163cn.tv 短链；
+// QQ 有 n/ryqq(_v2)/playlist、n2/.../taoge.html?id=、playlist.html?playlistId=、
+// base/fcgi-bin/u?__= 短链；且常混在「【歌单】… 链接 (@平台)」分享文案里。
+// 旧写法用 [^0-9]* 跨段匹配：ryqq_v2 / n2 里的数字会让 QQ 链接整体匹配失败，
+// taoge.html 又不含 playlist 字样，短链没有数字 id——这些形态一律返回 null，
+// 表现为「导入歌单没生效」。另外 playlist?userid=…&id=… 会把 userid 误当歌单 id，
+// song?id= 单曲链接也会被误认成歌单。故改为按链接逐个结构化解析：
+// 只认歌单路径段，id 只取路径段或名为 id/playlistId/disstid 的参数。
+function normalizeLinkText(text) {
+  let t = String(text || "")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#38;/g, "&")
+    .replace(/\\\//g, "/")
+    .replace(/＆/g, "&")
+    .replace(/？/g, "?")
+    .replace(/[​‌‍﻿]/g, "");
+  // 整段被 URL 编码过的分享文案（https%3A%2F%2F…playlist%3Fid%3D…）先解码再解析；
+  // 解码失败（文案里有裸 %）就保留原文，不让解析整体失败。
+  if (/%3a%2f%2f|%2fplaylist|%3fid%3d/i.test(t)) {
+    try {
+      t = decodeURIComponent(t);
+    } catch {}
+  }
+  return t;
+}
+// 从分享文案里逐个切出候选链接串（空白/引号/尖括号分隔），保留各自在原文中的
+// 位置：文案里同时出现两个平台链接时取先出现的那个，不按平台优先级抢。
+function linkTokens(t) {
+  const out = [];
+  const re = /[^\s"'<>]+/g;
+  let m = null;
+  while ((m = re.exec(t)) !== null) out.push({ token: m[0], index: m.index });
+  return out;
+}
+function playlistCandidateFromToken(token, index) {
+  const lower = token.toLowerCase();
+  const wyAt = lower.indexOf("music.163.com");
+  const wyBareAt = wyAt >= 0 ? wyAt : lower.indexOf("163.com");
+  if (wyBareAt >= 0 && lower.indexOf("playlist") >= 0) {
+    // 路径式 playlist/123 优先；参数式只认名为 id/playlistId 的参数，
+    // 避免 userid/creatorId 在 id 前面时被误抓（旧写法的实际 bug）。
+    const m =
+      lower.match(/playlist(?:\.html)?\/(\d{4,})/) ||
+      lower.match(/[?&#](?:playlistid|id)=(\d{4,})/);
+    if (m) return { source: "wy", id: m[1], shape: "wy-playlist", index: index + wyBareAt };
+    return null;
+  }
+  const txAt = lower.indexOf("y.qq.com");
+  if (txAt >= 0) {
+    let m = null;
+    let shape = "tx-playlist";
+    if (lower.indexOf("taoge") >= 0) {
+      // QQ 分享页：i.y.qq.com/n2/m/share/details/taoge.html?id=…（无 playlist 字样）
+      shape = "tx-taoge";
+      m = lower.match(/[?&#](?:id|disstid|dissid|playlistid)=(\d{4,})/);
+    } else if (lower.indexOf("playlist") >= 0 || lower.indexOf("playsquare") >= 0) {
+      // 桌面/移动歌单页：n/ryqq/playlist/…、n/ryqq_v2/playlist/…、
+      // n3/.../playlist.html?playlistId=…、playsquare/…
+      shape = lower.indexOf("/ryqq") >= 0 ? "tx-ryqq" : "tx-playlist";
+      m =
+        lower.match(/(?:playlist|playsquare)(?:\.html)?\/(\d{4,})/) ||
+        lower.match(/[?&#](?:playlistid|disstid|dissid|id)=(\d{4,})/);
+    }
+    if (m) return { source: "tx", id: m[1], shape, index: index + txAt };
+    return null;
+  }
+  return null;
+}
 export function parsePlaylistLink(text) {
-  const t = String(text || "");
-  let m = t.match(/music\.163\.com[^0-9]*playlist[^0-9]*(\d+)/) || t.match(/[?&]id=(\d+)/);
-  if (/163\.com/.test(t) && m) return { source: "wy", id: m[1] };
-  m = t.match(/y\.qq\.com[^0-9]*playlist[^0-9]*(\d+)/) || t.match(/playsquare\/(\d+)/);
-  if (/qq\.com/.test(t) && m) return { source: "tx", id: m[1] };
-  if (/^\d{5,}$/.test(t.trim())) return { source: "wy", id: t.trim() };
+  const t = normalizeLinkText(text);
+  let best = null;
+  for (const { token, index } of linkTokens(t)) {
+    const cand = playlistCandidateFromToken(token, index);
+    if (cand && (!best || cand.index < best.index)) best = cand;
+  }
+  if (best) return { source: best.source, id: best.id, shape: best.shape };
+  // 纯数字按网易云歌单 id 处理（旧行为保留，方便手动填 id）。
+  if (/^\d{5,}$/.test(t.trim())) return { source: "wy", id: t.trim(), shape: "bare-id" };
+  return null;
+}
+// 短链识别：本身不带歌单 id，必须联网跟随重定向才能解析（见 resolvePlaylistLink）。
+// 只认两个平台的官方短链域名，粘贴的任意链接不会被拿去请求。
+function shortPlaylistLink(text) {
+  const t = normalizeLinkText(text);
+  let m = t.match(/(?:https?:\/\/)?163cn\.tv\/[A-Za-z0-9_-]+/i);
+  if (m) {
+    const url = /^https?:\/\//i.test(m[0]) ? m[0] : `https://${m[0]}`;
+    return { source: "wy", url, shape: "wy-short" };
+  }
+  m = t.match(/(?:https?:\/\/)?((?:[a-z0-9-]+\.)?y\.qq\.com)\/base\/fcgi-bin\/u\?__=([A-Za-z0-9_-]+)/i);
+  if (m) return { source: "tx", url: `https://${m[1].toLowerCase()}/base/fcgi-bin/u?__=${m[2]}`, shape: "tx-short" };
+  m = t.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?y\.qq\.com\/t\/[A-Za-z0-9_-]+/i);
+  if (m) {
+    const url = /^https?:\/\//i.test(m[0]) ? m[0] : `https://${m[0]}`;
+    return { source: "tx", url, shape: "tx-short" };
+  }
+  return null;
+}
+// 链接形态分类，只供诊断日志/失败提示用：只记形态与平台，不记完整链接和 id。
+export function playlistLinkShape(text) {
+  const parsed = parsePlaylistLink(text);
+  if (parsed) return parsed.shape;
+  const short = shortPlaylistLink(text);
+  if (short) return short.shape;
+  const lower = normalizeLinkText(text).toLowerCase();
+  if (lower.indexOf("163.com") >= 0 || lower.indexOf("163cn.tv") >= 0) return "wy-non-playlist";
+  if (lower.indexOf("y.qq.com") >= 0) return "tx-non-playlist";
+  return "unknown";
+}
+// 短链落地页 HTML 里提取歌单：优先 canonical/og:url/meta 刷新/脚本跳转里的
+// 完整歌单链接（最可信），再退到页面 JSON 里的歌单 id 字段，最后才扫全文链接
+// （页面里可能混有推荐歌单，故全文扫只作兜底且限定同平台）。
+function parsePlaylistFromHtml(html, hintSource) {
+  const text = normalizeLinkText(String(html || "").slice(0, 512 * 1024));
+  const headUrls = [];
+  const urlRe = /(?:canonical|og:url|refresh|location(?:\.href|\.replace)?)[^"'<>]{0,200}?["'](https?:\/\/[^"']+)["']/gi;
+  let m = null;
+  while ((m = urlRe.exec(text)) !== null) headUrls.push(m[1]);
+  for (const u of headUrls) {
+    const p = parsePlaylistLink(u);
+    if (p && p.source === hintSource) return p;
+  }
+  const idRe =
+    hintSource === "tx"
+      ? /["']?(?:disstid|dissid|playlistId)["']?\s*[:=]\s*["']?(\d{4,})/i
+      : /["']?playlistId["']?\s*[:=]\s*["']?(\d{4,})/i;
+  m = text.match(idRe);
+  if (m) return { source: hintSource, id: m[1], shape: hintSource === "tx" ? "tx-playlist" : "wy-playlist" };
+  const p = parsePlaylistLink(text);
+  return p && p.source === hintSource ? p : null;
+}
+// 导入入口：先同步解析完整链接；只有短链时才联网跟随重定向——
+// 依次看 fetch 的最终 URL、Location 头、落地页 HTML 里的歌单链接。
+// 失败返回 null 并通过 onLog 记录脱敏原因（形态/平台/长度/状态码/错误名，
+// 不记完整链接与 id），调用方据此给用户明确提示而不是静默没生效。
+export async function resolvePlaylistLink(text, onLog) {
+  const direct = parsePlaylistLink(text);
+  if (direct) return direct;
+  const short = shortPlaylistLink(text);
+  if (!short) return null;
+  const len = String(text || "").length;
+  let url = short.url;
+  for (let hop = 0; hop < 5; hop++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15e3);
+    let res = null;
+    try {
+      res = await fetch(url, { headers: { "User-Agent": UA }, signal: ctrl.signal });
+    } catch (e) {
+      onLog?.(`音乐导入歌单短链请求失败 shape=${short.shape} source=${short.source} len=${len} err=${e?.name || "Error"}`);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+    const finalUrl = String(res?.url || "");
+    if (finalUrl && finalUrl !== url) {
+      const fromFinal = parsePlaylistLink(finalUrl);
+      if (fromFinal && fromFinal.source === short.source) return { ...fromFinal, shape: short.shape };
+      // 短链最终落在单曲/专辑等非歌单页：这是单曲分享，直接判失败，
+      // 不能再扫落地页 HTML——页面里的推荐歌单链接会被误当成分享目标。
+      if (playlistLinkShape(finalUrl).endsWith("-non-playlist")) {
+        onLog?.(`音乐导入歌单短链未解析 shape=${short.shape} source=${short.source} len=${len} status=${Number(res?.status) || 0} finalShape=${playlistLinkShape(finalUrl)}`);
+        return null;
+      }
+    }
+    // 宿主 fetch 若不自动跟随重定向，会把 3xx 原样返回：手动跟 Location 再试。
+    let loc = "";
+    try {
+      loc = String(res?.headers?.get?.("location") || "");
+    } catch {}
+    if (loc) {
+      const fromLoc = parsePlaylistLink(loc);
+      if (fromLoc && fromLoc.source === short.source) return { ...fromLoc, shape: short.shape };
+      if (/^https?:\/\//i.test(loc) && loc !== url) {
+        url = loc;
+        continue;
+      }
+    }
+    let html = "";
+    try {
+      html = await res.text();
+    } catch {}
+    const fromHtml = parsePlaylistFromHtml(html, short.source);
+    if (fromHtml) return { ...fromHtml, shape: short.shape };
+    onLog?.(
+      `音乐导入歌单短链未解析 shape=${short.shape} source=${short.source} len=${len} status=${Number(res?.status) || 0} finalShape=${playlistLinkShape(finalUrl)}`,
+    );
+    return null;
+  }
+  onLog?.(`音乐导入歌单短链重定向过多 shape=${short.shape} source=${short.source} len=${len}`);
   return null;
 }
 export async function qqPlaylistSongs(id) {
@@ -357,8 +549,15 @@ export async function qqPlaylistSongs(id) {
   let cd = {};
   const raw = [];
   for (let page = 0; page < 20; page++) {
-    const url = `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=${id}&song_begin=${begin}&song_num=500&format=json&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0`;
+    const url = `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=${encodeURIComponent(String(id || ""))}&song_begin=${begin}&song_num=500&format=json&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0`;
     const j = await httpJson(url, { headers: { Referer: "https://y.qq.com/" } });
+    // 同网易云：接口明确报错要带错误码抛出，不伪装成空歌单（见 wyPlaylistSongs）。
+    const code = Number(j?.code);
+    if (page === 0 && code) {
+      const err: any = new Error(`QQ 歌单接口返回 ${code}，歌单可能不存在或未公开`);
+      err.code = `tx-${code}`;
+      throw err;
+    }
     cd = (j.cdlist || [])[0] || {};
     const batch = cd.songlist || [];
     raw.push(...batch);
@@ -1269,27 +1468,88 @@ export async function exportMusicSources() {
   } catch {}
   return out;
 }
-export async function importMusicSources(list, overwrite) {
+// 音乐源内容指纹：与 share.ts 的 fingerprint 同口径（去全部空白后 djb2），
+// 缩进/换行不同的同一份脚本算同一源。music.ts 不引 share.ts，避免新增模块依赖边。
+function musicCodeFingerprint(code) {
+  const s = String(code || "").replace(/\s+/g, "");
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(36) + "-" + String(s.length);
+}
+// 合并还原去重计划（纯函数，离线可测）：与已有源同地址（trim 后）或同内容指纹
+// 的备份条目跳过、不重复添加；无地址的粘贴源只能靠指纹判重——此前只比地址，
+// 这类源合并还原几次就重复几次。备份内部重复同样只留第一份。
+// 无地址又无正文的坏条目原样留给调用方尝试导入并计失败，不在这里吞掉。
+export function planMusicSourceMerge(existing, incoming) {
+  const urls = new Set();
+  const fps = new Set();
+  const note = (item) => {
+    const url = String((item && item.url) || "").trim();
+    if (url) urls.add(url);
+    const code = item && typeof item.code === "string" ? item.code : "";
+    if (code.trim()) fps.add(musicCodeFingerprint(code));
+  };
+  for (const item of existing || []) note(item);
+  const fresh = [];
+  let skipped = 0;
+  for (const item of incoming || []) {
+    const url = String((item && item.url) || "").trim();
+    const code = item && typeof item.code === "string" ? item.code : "";
+    if ((url && urls.has(url)) || (code.trim() && fps.has(musicCodeFingerprint(code)))) {
+      skipped++;
+      continue;
+    }
+    fresh.push(item);
+    note(item);
+  }
+  return { fresh, skipped };
+}
+// onStep(done,total)：一键还原进度条用，每处理完一份回报；total 含合并跳过的。
+export async function importMusicSources(list, overwrite, onStep) {
   let added = 0, skipped = 0, failed = 0;
   if (overwrite) {
     for (const meta of loadMetas()) { unloadSource(meta.id); await deleteScriptFile(meta.id); }
     saveMetas([]);
   }
-  const existing = new Set(loadMetas().map((m) => m.url).filter(Boolean));
-  for (const item of list || []) {
+  // 合并还原先读已有源的地址+正文做去重计划（覆盖还原已清空，计划只去备份
+  // 内部重复）；已有源脚本文件读不到时只剩地址可比，粘贴源会重新导入补回正文。
+  const existing = [];
+  for (const meta of loadMetas()) {
+    existing.push({ url: meta.url || "", code: (await readScript(meta.id)) || "" });
+  }
+  const plan = planMusicSourceMerge(existing, list || []);
+  skipped = plan.skipped;
+  const total = (list || []).length;
+  let done = skipped;
+  if (onStep) onStep(done, total);
+  const seenFps = new Set(existing.filter((e) => e.code.trim()).map((e) => musicCodeFingerprint(e.code)));
+  for (const item of plan.fresh) {
     try {
-      if (item.url && existing.has(item.url)) { skipped++; continue; }
       const meta = item.code && item.code.trim()
         ? await importSourceFromCode(item.code, item.url || "")
         : await importSourceFromUrl(item.url);
+      // 只有地址、正文为空的条目下载后才知道内容：与已有源同指纹则撤掉刚
+      // 导入的这份（元数据+脚本文件+已加载缓存）并计跳过，不留重复。
+      const importedCode = (await readScript(meta.id)) || "";
+      if (importedCode.trim() && seenFps.has(musicCodeFingerprint(importedCode))) {
+        unloadSource(meta.id);
+        await deleteScriptFile(meta.id);
+        saveMetas(loadMetas().filter((m) => m.id !== meta.id));
+        skipped++;
+        done++;
+        if (onStep) onStep(done, total);
+        continue;
+      }
+      if (importedCode.trim()) seenFps.add(musicCodeFingerprint(importedCode));
       if (item.enabled === false) {
         const metas = loadMetas();
         const at = metas.findIndex((m) => m.id === meta.id);
         if (at >= 0) { metas[at].enabled = false; saveMetas(metas); }
       }
-      if (item.url) existing.add(item.url);
       added++;
     } catch (e) { failed++; }
+    done++;
+    if (onStep) onStep(done, total);
   }
   return { added, skipped, failed };
 }

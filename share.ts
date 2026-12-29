@@ -96,23 +96,39 @@ return out
 }
 const bkStr=(v,m)=>String(v==null?'':v).slice(0,m||500)
 const bkSiteList=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){const site=bkStr(f&&f.site,500).trim();if(!/^https?:\/\//i.test(site)||seen.has(site))continue;seen.add(site);out.push({site,name:bkStr(f.name,200)||site.replace(/^https?:\/\//,'')})}return out}
-const bkLive=list=>{const out=[];for(const p of Array.isArray(list)?list:[]){if(!p||!Array.isArray(p.channels))continue;const channels=[];for(const ch of p.channels){if(!ch||!Array.isArray(ch.lines))continue;const lines=ch.lines.filter(l=>l&&/^https?:\/\//i.test(String(l.url||''))).map(l=>({url:bkStr(l.url,2000)}));if(lines.length)channels.push({name:bkStr(ch.name,200),group:bkStr(ch.group,100),logo:bkStr(ch.logo,1000),lines})}if(channels.length)out.push({name:bkStr(p.name,200)||'直播源',source:bkStr(p.source,2000),channels})}return out}
+// 直播备份：订阅链接 source、节目单 epgUrl、频道表（id/tvg-id、分组、台标、
+// 多线路）与收藏全量入备份。线路请求头只保留 UA/Referer 等非凭据头，
+// Cookie/Authorization 等凭据头剥离（与直链/密码不进备份同一口径）。
+const bkHeaders=h=>{const out={};if(h&&typeof h==='object')for(const k of Object.keys(h)){if(!/^(user-agent|referer|origin|accept|accept-language)$/i.test(k))continue;const v=bkStr(h[k],500).trim();if(v)out[bkStr(k,80)]=v}return out}
+const bkLive=list=>{const out=[];for(const p of Array.isArray(list)?list:[]){if(!p||!Array.isArray(p.channels))continue;const channels=[];for(const ch of p.channels){if(!ch||!Array.isArray(ch.lines))continue;const lines=ch.lines.filter(l=>l&&/^https?:\/\//i.test(String(l.url||''))).map(l=>{const hd=bkHeaders(l.headers);return Object.keys(hd).length?{url:bkStr(l.url,2000),headers:hd}:{url:bkStr(l.url,2000)}});if(lines.length)channels.push({id:bkStr(ch.id,200),name:bkStr(ch.name,200),group:bkStr(ch.group,100),logo:bkStr(ch.logo,1000),lines})}if(channels.length||bkStr(p.source,2000))out.push({name:bkStr(p.name,200)||'直播源',source:bkStr(p.source,2000),epgUrl:bkStr(p.epgUrl,2000),channels})}return out}
 // 音乐源备份：导入音源的地址 + 脚本正文（粘贴导入的只有正文），还原时逐个重导入验证。
 const bkMusicSources=list=>{const seen=new Set(),out=[];for(const m of Array.isArray(list)?list:[]){if(!m)continue;const url=bkStr(m.url,2000).trim();const code=typeof m.code==='string'?m.code:'';if(!url&&!code.trim())continue;const key=url||('code:'+bkStr(m.name,200));if(seen.has(key))continue;seen.add(key);out.push({name:bkStr(m.name,200),version:bkStr(m.version,50),author:bkStr(m.author,200),url,enabled:m.enabled!==false,code})}return out}
 const bkPikFavs=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||(f.type!=='share'&&f.type!=='video')||!f.shareId)continue;const key=f.type+':'+f.shareId+'/'+(f.type==='video'?String(f.fileId||''):String(f.parentId||''));if(seen.has(key))continue;seen.add(key);out.push({key,type:f.type,title:bkStr(f.title||f.name,300),addedAt:Number(f.addedAt)||0,shareId:bkStr(f.shareId,128),parentId:bkStr(f.parentId,128),passCode:bkStr(f.passCode,32),url:bkStr(f.url,500),fileId:bkStr(f.fileId,128),name:bkStr(f.name,300),size:Number(f.size)||0,thumb:bkStr(f.thumb,2000),duration:Number(f.duration)||0,mime:bkStr(f.mime,128)})}return out}
+// —— 全模块数据扩展（此前只备源/清单/直播/网盘收藏/音乐源，追剧、观看与
+// 搜索历史、置顶、音乐收藏/歌单/历史、偏好设置都没进备份，还原即丢）——
+const bkStrList=(list,cap)=>[...new Set((Array.isArray(list)?list:[]).map(x=>bkStr(x,300).trim()).filter(Boolean))].slice(0,cap||500)
+const bkFollow=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||!f.vodId)continue;const key=bkStr(f.sourceFile,300)+'|'+bkStr(f.vodId,200);if(seen.has(key))continue;seen.add(key);out.push({vodId:bkStr(f.vodId,200),title:bkStr(f.title,300),sourceName:bkStr(f.sourceName,200),sourceFile:bkStr(f.sourceFile,300),pic:bkStr(f.pic,1000),addedAt:Number(f.addedAt)||0,epIndex:Number(f.epIndex)||0,epName:bkStr(f.epName,200),flag:bkStr(f.flag,500),lineIndex:Number(f.lineIndex)||0,seconds:Number(f.seconds)||0,updatedAt:Number(f.updatedAt)||0})}return out}
+const bkWatch=list=>{const seen=new Set(),out=[];for(const h of Array.isArray(list)?list:[]){if(!h||!h.vodId)continue;const key=bkStr(h.sourceFile,300)+'|'+bkStr(h.vodId,200);if(seen.has(key))continue;seen.add(key);out.push({vodId:bkStr(h.vodId,200),title:bkStr(h.title,300),sourceName:bkStr(h.sourceName,200),sourceFile:bkStr(h.sourceFile,300),epIndex:Number(h.epIndex)||0,epName:bkStr(h.epName,200),seconds:Number(h.seconds)||0,updatedAt:Number(h.updatedAt)||0})}return out.slice(0,100)}
+// 歌曲只留可重解析的标识字段（平台+id+元信息），播放直链类字段不进备份。
+const bkSong=s=>{if(!s||!s.id||!s.source)return null;const types=(Array.isArray(s.types)?s.types:[]).filter(t=>t&&t.type).map(t=>({type:bkStr(t.type,20),hash:bkStr(t.hash,200),size:bkStr(t.size,50)}));return {source:bkStr(s.source,20),id:bkStr(s.id,200),songmid:bkStr(s.songmid,200),strMediaMid:bkStr(s.strMediaMid,200),albumMid:bkStr(s.albumMid,200),hash:bkStr(s.hash,200),copyrightId:bkStr(s.copyrightId,200),name:bkStr(s.name,300),singer:bkStr(s.singer,300),albumName:bkStr(s.albumName,300),albumId:bkStr(s.albumId,200),img:bkStr(s.img,1000),intervalSec:Number(s.intervalSec)||0,interval:bkStr(s.interval,50),types}}
+const bkSongs=list=>{const seen=new Set(),out=[];for(const raw of Array.isArray(list)?list:[]){const s=bkSong(raw);if(!s)continue;const key=s.source+':'+s.id;if(seen.has(key))continue;seen.add(key);out.push(s)}return out}
+const bkMusicData=m=>{const d=m&&typeof m==='object'?m:{};const playlists=[];for(const p of Array.isArray(d.playlists)?d.playlists:[]){if(!p||!p.name)continue;playlists.push({id:bkStr(p.id,100)||('pl'+String(playlists.length)),name:bkStr(p.name,200),createdAt:Number(p.createdAt)||0,songs:bkSongs(p.songs)})}return {favorites:bkSongs(d.favorites),history:bkSongs(d.history).slice(0,100),playlists,searchHistory:bkStrList(d.searchHistory,50),quality:['128k','320k','flac'].includes(d.quality)?d.quality:'320k',playMode:['sequence','random','single'].includes(d.playMode)?d.playMode:'sequence'}}
 export function buildBackup(data,exportedAt,appVersion){
 const d=data||{}
 const files=(Array.isArray(d.sources)?d.sources:[]).filter(f=>f&&f.name&&typeof f.body==='string'&&f.body.trim()).map(f=>({name:bkStr(f.name,300),ext:['py','js','json'].includes(String(f.ext||'').toLowerCase())?String(f.ext).toLowerCase():'json',body:f.body}))
-return {vplayerBackup:1,exportedAt:exportedAt||'',appVersion:appVersion||'',sources:files,siteFavs:bkSiteList(d.siteFavs),siteImported:bkSiteList(d.siteImported),livePlaylists:bkLive(d.livePlaylists),liveFavs:[...new Set((Array.isArray(d.liveFavs)?d.liveFavs:[]).map(x=>bkStr(x,300)).filter(Boolean))],pikpakFavs:bkPikFavs(d.pikpakFavs),musicSources:bkMusicSources(d.musicSources)}
+return {vplayerBackup:2,exportedAt:exportedAt||'',appVersion:appVersion||'',sources:files,siteFavs:bkSiteList(d.siteFavs),siteImported:bkSiteList(d.siteImported),livePlaylists:bkLive(d.livePlaylists),liveFavs:bkStrList(d.liveFavs),pikpakFavs:bkPikFavs(d.pikpakFavs),musicSources:bkMusicSources(d.musicSources),follow:bkFollow(d.follow),watchHistory:bkWatch(d.watchHistory),searchHistory:bkStrList(d.searchHistory,50),pinnedSources:bkStrList(d.pinnedSources),deletedSources:bkStrList(d.deletedSources),demoGone:d.demoGone===true,searchScope:d.searchScope==='all'?'all':'quality',http:{ua:bkStr(d.http&&d.http.ua,500),referer:bkStr(d.http&&d.http.referer,500)},musicData:bkMusicData(d.musicData)}
 }
 export function parseBackup(parsed){
 if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!(Number(parsed.vplayerBackup)>=1))return null
 return buildBackup(parsed,bkStr(parsed.exportedAt,50),bkStr(parsed.appVersion,20))
 }
-export function backupCounts(b){return b?{sources:b.sources.length,siteFavs:b.siteFavs.length,siteImported:b.siteImported.length,live:b.livePlaylists.length,liveChannels:b.livePlaylists.reduce((n,p)=>n+p.channels.length,0),pikpakFavs:b.pikpakFavs.length,musicSources:(b.musicSources||[]).length}:{sources:0,siteFavs:0,siteImported:0,live:0,liveChannels:0,pikpakFavs:0,musicSources:0}}
+export function backupCounts(b){const md=b&&b.musicData?b.musicData:{favorites:[],playlists:[]};return b?{sources:b.sources.length,siteFavs:b.siteFavs.length,siteImported:b.siteImported.length,live:b.livePlaylists.length,liveChannels:b.livePlaylists.reduce((n,p)=>n+p.channels.length,0),pikpakFavs:b.pikpakFavs.length,musicSources:(b.musicSources||[]).length,follow:(b.follow||[]).length,watchHistory:(b.watchHistory||[]).length,musicFavs:(md.favorites||[]).length,musicPlaylists:(md.playlists||[]).length}:{sources:0,siteFavs:0,siteImported:0,live:0,liveChannels:0,pikpakFavs:0,musicSources:0,follow:0,watchHistory:0,musicFavs:0,musicPlaylists:0}}
 export function mergeSiteList(cur,inc){const seen=new Set((cur||[]).map(f=>f.site));const fresh=(inc||[]).filter(f=>!seen.has(f.site));return {list:[...(cur||[]),...fresh],added:fresh.length}}
-export function mergeLivePlaylists(cur,inc,now){const out=[...(cur||[])];let added=0,updated=0;for(const p of inc||[]){const at=out.findIndex(x=>(p.source&&x.source===p.source)||x.name===p.name);const entry={id:at>=0?out[at].id:'live'+String(now||Date.now())+String(out.length),name:p.name,source:p.source,updatedAt:Number(now)||Date.now(),channels:p.channels};if(at>=0){out[at]=entry;updated++}else{out.push(entry);added++}}return {list:out,added,updated}}
+export function mergeLivePlaylists(cur,inc,now){const out=[...(cur||[])];let added=0,updated=0;for(const p of inc||[]){const at=out.findIndex(x=>(p.source&&x.source===p.source)||x.name===p.name);const entry={id:at>=0?out[at].id:'live'+String(now||Date.now())+String(out.length),name:p.name,source:p.source,epgUrl:p.epgUrl||(at>=0?out[at].epgUrl:''),updatedAt:Number(now)||Date.now(),channels:(p.channels&&p.channels.length)?p.channels:(at>=0?out[at].channels:[])};if(at>=0){out[at]=entry;updated++}else{out.push(entry);added++}}return {list:out,added,updated}}
 export function mergePikpakFavs(cur,inc){const seen=new Set((cur||[]).map(f=>f.key));const fresh=(inc||[]).filter(f=>!seen.has(f.key));return {list:[...fresh,...(cur||[])],added:fresh.length}}
+// 通用合并：按 key 去重补新增（现有优先，备份同键不覆盖现有进度）。
+export function mergeByKey(cur,inc,keyOf){const seen=new Set((cur||[]).map(keyOf));const fresh=(inc||[]).filter(x=>!seen.has(keyOf(x)));return {list:[...(cur||[]),...fresh],added:fresh.length}}
+export function mergeMusicData(cur,inc){const c=bkMusicData(cur),n=bkMusicData(inc);const fav=mergeByKey(c.favorites,n.favorites,s=>s.source+':'+s.id);const his=mergeByKey(c.history,n.history,s=>s.source+':'+s.id);const pls=c.playlists.slice();let plAdded=0;for(const p of n.playlists){const at=pls.findIndex(x=>x.name===p.name);if(at>=0){const merged=mergeByKey(pls[at].songs,p.songs,s=>s.source+':'+s.id);pls[at]={...pls[at],songs:merged.list}}else{pls.push(p);plAdded++}}return {data:{favorites:fav.list,history:his.list.slice(0,100),playlists:pls,searchHistory:bkStrList([...c.searchHistory,...n.searchHistory],50),quality:c.quality,playMode:c.playMode},added:fav.added+plAdded}}
 
 // ===== 合并自 labels.ts（减少根目录文件数，编译二分）=====
 // 选集区标签规范化（纯函数，供 index.tsx 使用，tests/check_labels.mjs 直接跑）。
@@ -137,6 +153,8 @@ function epNum(text:string):number{
  // 纯集号：第12集 / 12集 / 12 / EP12 / 第12话 / 更新至12集
 const m=text.match(/^第?(\d{1,4})\s*[集话期回]?$/)
 ||text.match(/^(?:EP|E)(\d{1,4})$/i)
+||text.match(/第(\d{1,4})\s*[集话期回]/)
+||text.match(/^(\d{1,4})\s*[集话期回]/)
 ||(/[集话期]/.test(text)?text.match(/(\d{1,4})/):null)
 if(!m)return -1
 const n=Number(m[1])
@@ -189,6 +207,27 @@ if(uniq.length<Math.ceil(raw.length*0.7)){
 return names.map((_,i)=>'第'+String(i+1)+'集')
 }
 return raw
+}
+
+// 集数自动重排（纯函数）：源给的顺序常乱（倒序、番外插中间、同集重复），
+// 直接平铺就是杂乱网格。规则：同线路同名同地址去重；能认出集号的占多数时
+// 按集号升序，番外/花絮/预告等非正片排到正片之后并保持原相对顺序；
+// 认不出集号为主（电影清晰度/语言标签）时不乱动原顺序。只改显示顺序，
+// 播放仍按对象在可用列表里定位，集的身份不变。
+export function epArrange(items:any[]):any[]{
+const seen=new Set<string>()
+const uniq:any[]=[]
+for(const e of items||[]){
+const key=String(e?.flag??'')+'|'+String(e?.name??'').replace(/\s+/g,'').toLowerCase()+'|'+String(e?.id??'')
+if(seen.has(key))continue
+seen.add(key);uniq.push(e)
+}
+const tagged=uniq.map((e,i)=>({e:e,i:i,n:epNum(String(e?.name??'').replace(/\s+/g,''))}))
+const numeric=tagged.filter(x=>x.n>0)
+if(numeric.length<3||numeric.length<Math.ceil(tagged.length/2))return uniq
+const rest=tagged.filter(x=>x.n<=0)
+numeric.sort((a,b)=>(a.n-b.n)||(a.i-b.i))
+return numeric.concat(rest).map(x=>x.e)
 }
 
 // ===== 合并自 migrate.ts（减少根目录文件数，编译二分）=====
@@ -732,7 +771,7 @@ return fromCode(text)
 //   3. JSON 频道数组（[{name,url,group}] / {channels:[…]} 等）。
 // 同名同分组的频道合并成一条，多条地址就是它的多条线路。
 export type LiveLine = { url: string, headers?: Record<string, string> }
-export type LiveChannel = { name: string, group: string, logo: string, lines: LiveLine[] }
+export type LiveChannel = { id?: string, name: string, group: string, logo: string, lines: LiveLine[] }
 const DEFAULT_GROUP = '未分组'
 function cleanName(s) {
 return String(s == null ? '' : s).replace(/\s+/g, ' ').trim()
@@ -740,6 +779,54 @@ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim()
 /** 频道唯一键：分组 + 名称（收藏与合并都用它）。 */
 export function liveChannelKey(ch) {
 return String(ch?.group || DEFAULT_GROUP) + '|' + String(ch?.name || '')
+}
+/** 地址是不是 IPv6 字面量（http://[::1]/…）：当前网络不支持 IPv6 时播不了，界面要提示。 */
+export function isIpv6Url(u) {
+return /^https?:\/\/\[[0-9a-fA-F:]+\]/i.test(String(u == null ? '' : u).trim())
+}
+/** 频道全部线路都是 IPv6 时才提示（还有 IPv4 线路就不用吓用户）。 */
+export function liveChannelIpv6Only(ch) {
+const lines = (ch && ch.lines) || []
+return lines.length > 0 && lines.every(l => isIpv6Url(l.url))
+}
+/**
+ * 每日自动更新判定：订阅播放列表（source 是 http 链接）今天还没成功更新过、
+ * 且距上次尝试超过 1 小时（失败不每开一次刷一次）才自动抓。
+ * 只抓用户自己导入的订阅链接，脚本不内置任何源地址。
+ */
+export function liveAutoUpdateDue(playlist, lastTryAt, now) {
+const src = String((playlist && playlist.source) || '')
+if (!/^https?:\/\//i.test(src)) return false
+const t = Number(now) || Date.now()
+const upd = Number(playlist.updatedAt) || 0
+const day = (ms) => { const d = new Date(ms); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate() }
+if (upd && day(upd) === day(t)) return false
+if (lastTryAt && t - Number(lastTryAt) < 3600000) return false
+return true
+}
+/**
+ * 更新后收藏保全：收藏键是「分组|频道名」，源改分组/改名会让收藏变孤儿。
+ * 先保留仍存在的键；消失的键按旧频道 tvg-id 在新表里找同 id 频道，
+ * 找到就把收藏键迁到新分组|新名；实在找不到也保留原键（源下次更新回来还能对上）。
+ */
+export function remapLiveFavs(oldChannels, newChannels, favs) {
+const news = newChannels || []
+const newKeys = {}
+const byId = {}
+for (const ch of news) { newKeys[liveChannelKey(ch)] = true; if (ch.id) byId[ch.id] = ch }
+const oldByKey = {}
+for (const ch of oldChannels || []) oldByKey[liveChannelKey(ch)] = ch
+const out = []
+for (const k of favs || []) {
+let key = String(k)
+if (!newKeys[key]) {
+const old = oldByKey[key]
+const hit = old && old.id ? byId[old.id] : null
+if (hit) key = liveChannelKey(hit)
+}
+if (!out.includes(key)) out.push(key)
+}
+return out
 }
 /** 地址看起来能不能交给播放器：只收 http(s) 直链。 */
 export function isLiveUrl(u) {
@@ -1180,18 +1267,68 @@ const m = re.exec(extinf)
 if (m) return m[1].trim()
 const re2 = new RegExp(key + "\\s*=\\s*'([^']*)'", 'i')
 const m2 = re2.exec(extinf)
-return m2 ? m2[1].trim() : ''
+if (m2) return m2[1].trim()
+// 无引号属性（group-title=央视）：取到空白/逗号为止，不少聚合源这样写。
+const re3 = new RegExp(key + '\\s*=\\s*([^\\s,]+)', 'i')
+const m3 = re3.exec(extinf)
+return m3 ? m3[1].trim() : ''
+}
+/** M3U 文件头里的节目单地址：#EXTM3U x-tvg-url="…"（可逗号分隔多份）/ url-tvg。 */
+export function livePlaylistEpgUrls(text) {
+const head = String(text == null ? '' : text).slice(0, 4096)
+const out = []
+for (const key of ['x-tvg-url', 'url-tvg', 'tvg-url']) {
+const v = attrOf(head, key)
+for (const u of v.split(',')) {
+const t = u.trim()
+if (isLiveUrl(t) && !out.includes(t)) out.push(t)
+}
+}
+return out
+}
+// 地址尾巴的请求头写法（TVBox/txt 常见）：http://…/a.m3u8|User-Agent=xx&Referer=yy
+// 剥出纯地址 + 头；没有 = 的 | 段不当头（可能是地址本身的一部分）。
+function splitUrlHeaders(raw) {
+const u = String(raw == null ? '' : raw).trim()
+const at = u.indexOf('|')
+if (at < 0) return { url: u, headers: null }
+const tail = u.slice(at + 1)
+if (!/^[A-Za-z-]+=[^&]*(?:&[A-Za-z-]+=[^&]*)*$/.test(tail)) return { url: u, headers: null }
+const headers = {}
+for (const pair of tail.split('&')) {
+const eq = pair.indexOf('=')
+if (eq > 0) headers[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim()
+}
+return { url: u.slice(0, at), headers: Object.keys(headers).length ? headers : null }
+}
+// 请求头键名归一：user-agent/referrer 等写法统一成播放器认的形态，其余原样保留。
+function normHeaderKey(k) {
+const low = String(k || '').trim().toLowerCase()
+if (low === 'user-agent' || low === 'http-user-agent') return 'User-Agent'
+if (low === 'referer' || low === 'referrer' || low === 'http-referrer' || low === 'http-referer') return 'Referer'
+if (low === 'cookie') return 'Cookie'
+return String(k || '').trim()
+}
+function mergeHeadersInto(dst, src) {
+if (!src) return dst
+for (const k of Object.keys(src)) {
+const v = String(src[k] == null ? '' : src[k]).trim()
+if (v) dst[normHeaderKey(k)] = v
+}
+return dst
 }
 /** 解析 M3U / TXT 直播文本 → 频道列表（同名同分组已合并线路）。 */
 export function parseLivePlaylist(text) {
 const raw = String(text == null ? '' : text).replace(/^﻿/, '')
 const out = []
 const byKey = {}
-const add = (name, group, logo, url, headers) => {
+const add = (name, group, logo, url, headers, id) => {
 const nm = cleanName(name)
-const u = String(url == null ? '' : url).trim()
+const split = splitUrlHeaders(url)
+const u = split.url
 if (!nm || !isLiveUrl(u)) return
-const grp = cleanName(group) || DEFAULT_GROUP
+// group-title 可写多个分组（如「News;Sports」），取第一个作主分组。
+const grp = cleanName(String(group || '').split(';')[0]) || DEFAULT_GROUP
 const key = grp + '|' + nm
 let ch = byKey[key]
 if (!ch) {
@@ -1199,10 +1336,12 @@ ch = { name: nm, group: grp, logo: String(logo || '').trim(), lines: [] }
 byKey[key] = ch
 out.push(ch)
 }
+if (!ch.id && id) ch.id = String(id).trim()
 if (!ch.logo && logo) ch.logo = String(logo).trim()
 if (ch.lines.some(l => l.url === u)) return
 const line = { url: u }
-if (headers && Object.keys(headers).length) line.headers = { ...headers }
+const hdrs = mergeHeadersInto(mergeHeadersInto({}, headers), split.headers)
+if (Object.keys(hdrs).length) line.headers = hdrs
 ch.lines.push(line)
 }
 const lines = raw.split(/\r?\n/)
@@ -1218,9 +1357,10 @@ const noAttrs = line.replace(/[A-Za-z-]+="[^"]*"/g, '')
 const comma = noAttrs.lastIndexOf(',')
 const name = comma >= 0 ? noAttrs.slice(comma + 1) : ''
 pending = {
+id: attrOf(line, 'tvg-id'),
 name: cleanName(name) || cleanName(attrOf(line, 'tvg-name')),
 group: cleanName(attrOf(line, 'group-title')) || txtGroup,
-logo: attrOf(line, 'tvg-logo'),
+logo: attrOf(line, 'tvg-logo') || attrOf(line, 'logo'),
 headers: {}
 }
 continue
@@ -1241,11 +1381,34 @@ if (v && (k === 'http-referrer' || k === 'http-referer' || k === 'referer' || k 
 }
 continue
 }
+if (/^#EXTHTTP\s*:/i.test(line)) {
+// #EXTHTTP:{"User-Agent":"…","Referer":"…"} JSON 头（不少聚合源用这个）。
+if (pending) {
+try {
+const obj = JSON.parse(line.replace(/^#EXTHTTP\s*:/i, '').trim())
+if (obj && typeof obj === 'object') mergeHeadersInto(pending.headers, obj)
+} catch (e) { /* 头写坏了不拖垮整份列表 */ }
+}
+continue
+}
+if (/^#KODIPROP\s*:/i.test(line)) {
+// Kodi 属性：只认能转成请求头的（ua/referer/cookie），DRM license 类 iOS 播不了，忽略。
+const prop = line.replace(/^#KODIPROP\s*:/i, '')
+const eq = prop.indexOf('=')
+if (pending && eq > 0) {
+const k = prop.slice(0, eq).trim().toLowerCase()
+const v = prop.slice(eq + 1).trim()
+if (v && (k.endsWith('user-agent') || k.endsWith('useragent'))) pending.headers['User-Agent'] = v
+else if (v && (k.endsWith('referer') || k.endsWith('referrer'))) pending.headers['Referer'] = v
+else if (v && k.endsWith('cookie')) pending.headers['Cookie'] = v
+}
+continue
+}
 if (line.startsWith('#')) continue
 if (isLiveUrl(line)) {
       // M3U 的地址行；没有 #EXTINF 时用地址末段当频道名兜底。
 if (pending) {
-add(pending.name, pending.group, pending.logo, line, pending.headers)
+add(pending.name, pending.group, pending.logo, line, pending.headers, pending.id)
 pending = null
 } else {
 const seg = line.split(/[?#]/)[0].split('/').filter(Boolean).pop() || '频道'
@@ -1285,15 +1448,34 @@ else if (data && typeof data === 'object') {
 for (const k of ['channels', 'channel', 'list', 'data', 'items']) {
 if (Array.isArray(data[k])) { arr = data[k]; break }
 }
+// 分组字典形态：{央视:[{name,url}], 卫视:[...]}，键即分组名。
+if (!arr) {
+const flat = []
+for (const k of Object.keys(data)) {
+if (!Array.isArray(data[k])) continue
+for (const it of data[k]) if (it && typeof it === 'object') flat.push({ ...it, group: it.group || k })
+}
+if (flat.length) arr = flat
+}
 }
 if (!arr) return []
+// 分组嵌套形态：[{group:'央视',channels:[{name,url}]}] 展开成平铺频道表。
+if (arr.some(it => it && typeof it === 'object' && Array.isArray(it.channels))) {
+const flat = []
+for (const it of arr) {
+if (it && Array.isArray(it.channels)) {
+for (const ch of it.channels) if (ch && typeof ch === 'object') flat.push({ ...ch, group: ch.group || it.group || it.name || it.title })
+} else if (it) flat.push(it)
+}
+arr = flat
+}
 const out = []
 const byKey = {}
 for (const it of arr) {
 if (!it || typeof it !== 'object') continue
-const name = cleanName(it.name || it.title || it.channel)
+const name = cleanName(it.name || it.title || it.channel || it['tvg-name'])
 if (!name) continue
-const group = cleanName(it.group || it.groupTitle || it.category || it.type) || DEFAULT_GROUP
+const group = cleanName(String(it.group || it.groupTitle || it['group-title'] || it.category || it.type || '').split(';')[0]) || DEFAULT_GROUP
 const rawUrls = []
 const pushUrl = (v) => {
 if (typeof v === 'string') rawUrls.push(...v.split(/#(?=https?:\/\/)/i))
@@ -1306,12 +1488,22 @@ if (!urls.length) continue
 const key = group + '|' + name
 let ch = byKey[key]
 if (!ch) {
-ch = { name, group, logo: String(it.logo || it.icon || '').trim(), lines: [] }
+ch = { name, group, logo: String(it.logo || it['tvg-logo'] || it.icon || '').trim(), lines: [] }
 byKey[key] = ch
 out.push(ch)
 }
-for (const u of urls) {
-if (!ch.lines.some(l => l.url === u)) ch.lines.push({ url: u })
+const cid = String(it.id || it['tvg-id'] || it.tvgId || '').trim()
+if (!ch.id && cid) ch.id = cid
+const hdrs = mergeHeadersInto({}, it.headers && typeof it.headers === 'object' ? it.headers : null)
+if (it.ua) hdrs['User-Agent'] = String(it.ua)
+if (it.referer) hdrs['Referer'] = String(it.referer)
+for (const raw of urls) {
+const split = splitUrlHeaders(raw)
+if (!isLiveUrl(split.url) || ch.lines.some(l => l.url === split.url)) continue
+const line = { url: split.url }
+const merged = mergeHeadersInto(mergeHeadersInto({}, hdrs), split.headers)
+if (Object.keys(merged).length) line.headers = merged
+ch.lines.push(line)
 }
 }
 return out
@@ -1324,11 +1516,19 @@ return out
 export function livePlaylistRefs(data) {
 const out = []
 const seen = {}
-const push = (name, url) => {
+const push = (name, url, extra) => {
 const u = String(url == null ? '' : url).trim()
 if (!isLiveUrl(u) || seen[u]) return
 seen[u] = true
-out.push({ name: cleanName(name) || '直播源', url: u })
+const ref = { name: cleanName(name) || '直播源', url: u }
+// TVBox lives 条目常带 epg（节目单地址）/ logo / ua，带上供导入与每日更新用。
+const epg = String((extra && (extra.epg || extra.epgUrl)) || '').trim()
+if (isLiveUrl(epg)) ref.epg = epg
+const logo = String((extra && extra.logo) || '').trim()
+if (logo) ref.logo = logo
+const ua = String((extra && extra.ua) || '').trim()
+if (ua) ref.ua = ua
+out.push(ref)
 }
 const walk = (j, depth) => {
 if (!j || depth > 3 || typeof j !== 'object') return
@@ -1338,10 +1538,10 @@ const v = j[k]
 if (Array.isArray(v)) {
 for (const it of v) {
 if (typeof it === 'string') push('', it)
-else if (it && typeof it === 'object') push(it.name || it.title, it.url || it.api || it.link)
+else if (it && typeof it === 'object') push(it.name || it.title, it.url || it.api || it.link, it)
 }
 } else if (typeof v === 'string') push(j.name || j.title, v)
-else if (v && typeof v === 'object') push(v.name || j.name, v.url || v.api)
+else if (v && typeof v === 'object') push(v.name || j.name, v.url || v.api, v)
 }
 for (const k of ['data', 'config', 'list']) {
 if (j[k] && typeof j[k] === 'object' && !Array.isArray(j[k])) walk(j[k], depth + 1)
@@ -1350,15 +1550,156 @@ if (j[k] && typeof j[k] === 'object' && !Array.isArray(j[k])) walk(j[k], depth +
 walk(data, 0)
 return out
 }
-/** 分组清单（保持首次出现顺序）+ 每组频道数。 */
+/** 是不是 XMLTV 节目单文本（单独导入 epg.xml 时识别，挂到当前播放列表）。 */
+export function isEpgXmlText(text) {
+const t = String(text == null ? '' : text).slice(0, 8192)
+return /<tv[\s>]/i.test(t) && /<(channel|programme)\s/i.test(t)
+}
+/** XMLTV 时间「20261229193000 +0800」→ 毫秒；无时区按本地时间。 */
+function epgTimeMs(v) {
+const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-]\d{4})?/.exec(String(v || '').trim())
+if (!m) return 0
+const base = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0))
+if (!m[7]) {
+const d = new Date(base)
+return base + d.getTimezoneOffset() * 60000
+}
+const sign = m[7][0] === '-' ? -1 : 1
+const off = sign * (Number(m[7].slice(1, 3)) * 60 + Number(m[7].slice(3, 5))) * 60000
+return base - off
+}
+function xmlText(s) {
+return String(s || '')
+.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+.replace(/&apos;/g, "'").replace(/&#(\d+);/g, (a, n) => String.fromCodePoint(Number(n)))
+.replace(/&amp;/g, '&').trim()
+}
+/**
+ * XMLTV 节目单 → {频道id: {now, next}}，只留当前时刻的正在播/下一档，
+ * 整份 guide.xml 可能几 MB，不把全部节目留在内存。频道 id 与 EXTINF 的
+ * tvg-id 对齐；也按频道显示名建一份键，tvg-id 缺失时靠名字对。
+ */
+export function parseEpgXml(text, nowMs) {
+const t = String(text == null ? '' : text)
+const now = Number(nowMs) || Date.now()
+const names = {}
+const chRe = /<channel\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/channel>/g
+let m
+while ((m = chRe.exec(t))) {
+const dn = /<display-name[^>]*>([\s\S]*?)<\/display-name>/.exec(m[2])
+if (dn) names[m[1]] = xmlText(dn[1])
+}
+const out = {}
+const put = (key, slot, prog) => {
+if (!key) return
+if (!out[key]) out[key] = { now: null, next: null }
+if (slot === 'now') out[key].now = prog
+else if (!out[key].next || prog.start < out[key].next.start) out[key].next = prog
+}
+const pRe = /<programme\s+([^>]*)>([\s\S]*?)<\/programme>/g
+while ((m = pRe.exec(t))) {
+const attrs = m[1]
+const start = epgTimeMs(attrOf(attrs, 'start'))
+const stop = epgTimeMs(attrOf(attrs, 'stop'))
+const channel = attrOf(attrs, 'channel')
+if (!start || !channel) continue
+const isNow = start <= now && (!stop || stop > now)
+const isNext = start > now && start - now < 12 * 3600000
+if (!isNow && !isNext) continue
+const titleM = /<title[^>]*>([\s\S]*?)<\/title>/.exec(m[2])
+const prog = { title: titleM ? xmlText(titleM[1]) : '', start, stop }
+if (!prog.title) continue
+put(channel, isNow ? 'now' : 'next', prog)
+put(normEpgKey(channel), isNow ? 'now' : 'next', prog)
+if (names[channel] && names[channel] !== channel) {
+put(names[channel], isNow ? 'now' : 'next', prog)
+put(normEpgKey(names[channel]), isNow ? 'now' : 'next', prog)
+}
+}
+return out
+}
+// EPG 对齐归一：聚合源频道名与节目单 display-name 写法常不一致
+// （CCTV-1 综合高清 / CCTV1 / 央视一套），精确匹配会对不上、正在播整行消失。
+// 归一后作兜底键：去空白与分隔符、去清晰度/频道后缀、央视X套→CCTVX。
+export function normEpgKey(v) {
+let t = String(v == null ? '' : v).toUpperCase().replace(/[\s\-_·.]/g, '')
+t = t.replace(/央视/g, 'CCTV').replace(/中央电视台/g, 'CCTV')
+const nums = { '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9', '十': '10' }
+t = t.replace(/CCTV([一二三四五六七八九十])套?/g, (a, n) => 'CCTV' + nums[n])
+t = t.replace(/(高清|超清|标清|蓝光|4K|8K|FHD|UHD|HD|频道|综合|直播)+$/g, '')
+return t
+}
+/** 频道当前节目文案：优先 tvg-id，其次频道名，最后归一键兜底；没有返回空串。 */
+export function epgNowText(epg, ch) {
+if (!epg || !ch) return ''
+const hit = (ch.id && epg[ch.id]) || epg[ch.name] || epg[normEpgKey(ch.id)] || epg[normEpgKey(ch.name)]
+if (!hit) return ''
+if (hit.now) return '正在播：' + hit.now.title
+if (hit.next) {
+const d = new Date(hit.next.start)
+const hh = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+return hh + ' ' + hit.next.title
+}
+return ''
+}
+/**
+ * 分组名归一：聚合源分组五花八门（央视高清/CCTV/📺卫视/HD频道…），
+ * 显示与筛选前先归一成整洁的一组，频道原始 group 不动（收藏键稳定）。
+ */
+export function normLiveGroup(g) {
+let t = cleanName(String(g || '').split(';')[0])
+t = t.replace(/^[\s#*\-_=|]+/, '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim()
+t = t.replace(/[（(].*?[）)]/g, '').replace(/\s+/g, '')
+t = t.replace(/(高清|超清|标清|蓝光|4K|8K|HD|FHD|UHD|频道|直播|专区|专栏)+$/i, '')
+if (!t) return DEFAULT_GROUP
+if (/^(央视|CCTV|央视频道|中央)/i.test(t)) return '央视'
+if (/卫视/.test(t)) return '卫视'
+if (/^(地方|省市|地市|本地)/.test(t)) return '地方'
+if (/(影视|电影|剧场|电视剧)/.test(t)) return '影视'
+if (/(少儿|儿童|卡通|动漫)/.test(t)) return '少儿'
+if (/(体育|赛事|足球|篮球)/.test(t)) return '体育'
+if (/(新闻|资讯)/.test(t)) return '新闻'
+if (/(纪录|科教|探索)/.test(t)) return '纪录'
+if (/(国际|海外|港澳台|港台)/.test(t)) return '国际'
+if (/^(其他|其它|默认|全部)$/.test(t)) return '其他'
+if (/^(综合|未分组)$/.test(t)) return t === '综合' ? '综合' : '未分类'
+// 英文聚合源分组映射中文：全英文名在窄胶囊里截断后
+// 只剩首字母、毫无区分度，映射后短名一眼可辨；未收录的保留原名全显。
+const en = t.toLowerCase().replace(/[^a-z]/g, '')
+const EN_GROUP = {
+general: '综合', undefined: '未分类', uncategorized: '未分类', other: '其他',
+news: '新闻', movies: '电影', movie: '电影', film: '电影', films: '电影',
+kids: '少儿', children: '少儿', family: '家庭', sports: '体育', sport: '体育',
+entertainment: '娱乐', music: '音乐', series: '剧集', drama: '剧集',
+documentary: '纪录', comedy: '喜剧', animation: '动漫', cartoon: '动漫',
+legislative: '政务', religion: '宗教', religious: '宗教', shop: '购物', shopping: '购物',
+business: '财经', finance: '财经', lifestyle: '生活', outdoor: '户外', outdoors: '户外',
+culture: '文化', travel: '旅游', weather: '天气', science: '科教', education: '教育',
+relax: '休闲', public: '公共', interactive: '互动', cooking: '美食', food: '美食',
+auto: '汽车', health: '健康', history: '历史', nature: '自然', politics: '政治',
+classic: '经典', classics: '经典', international: '国际', local: '地方', regional: '地方',
+}
+if (EN_GROUP[en]) return EN_GROUP[en]
+return t
+}
+const LIVE_GROUP_ORDER = ['央视', '卫视', '地方', '综合', '新闻', '影视', '电影', '剧集', '少儿', '体育', '音乐', '娱乐', '纪录', '国际']
+/** 分组清单：归一合并同类分组，常用分组靠前、其余按频道数降序。 */
 export function liveGroups(channels) {
 const out = []
 const at = {}
 for (const ch of channels || []) {
-const g = String(ch?.group || DEFAULT_GROUP)
+const g = normLiveGroup(ch?.group)
 if (at[g] == null) { at[g] = out.length; out.push({ name: g, count: 0 }) }
 out[at[g]].count++
 }
+out.sort((a, b) => {
+const ia = LIVE_GROUP_ORDER.indexOf(a.name), ib = LIVE_GROUP_ORDER.indexOf(b.name)
+if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+if (a.name === '其他') return 1
+if (b.name === '其他') return -1
+return b.count - a.count
+})
 return out
 }
 

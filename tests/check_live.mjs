@@ -1,6 +1,6 @@
 // 直播源解析离线校验：直接跑 share.ts 内的直播解析层（原 live.ts 已合并），不联网。
 // 用法：node tests/check_live.mjs
-import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, sourceCodeExt, textShape, deepTextShape, textSampleFeature, livePlaylistRefs, liveGroups, liveChannelKey} from '../share.ts'
+import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, sourceCodeExt, textShape, deepTextShape, textSampleFeature, livePlaylistRefs, liveGroups, normLiveGroup, liveChannelKey, livePlaylistEpgUrls, parseEpgXml, isEpgXmlText, epgNowText, isIpv6Url, liveChannelIpv6Only, liveAutoUpdateDue, remapLiveFavs} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -226,6 +226,118 @@ check('deepTextShape：配置串/说明/磁链/片段明确分类 + 样本脱敏
   must(/len=\d+ lines=3 maxLine=\d+ first=kv charset=/.test(sample), '样本特征格式：' + sample)
   eq(deepTextShape(secret).sample, sample, 'deep 结果带脱敏样本')
 })
+
+check('兼容：tvg-id/EXTHTTP/KODIPROP/地址尾头/多分组/x-tvg-url', () => {
+  const m3u = [
+    '#EXTM3U x-tvg-url="https://epg.example.com/guide.xml,https://epg2.example.com/g.xml"',
+    '#EXTINF:-1 tvg-id="cctv1" tvg-logo="https://img.example.com/1.png" group-title="央视;高清",频道一',
+    '#EXTHTTP:{"User-Agent":"AgentX/2.0","Referer":"https://ref.example.com/"}',
+    'https://cdn.example.com/1.m3u8',
+    '#EXTINF:-1 tvg-id="cctv2" group-title="央视",频道二',
+    '#KODIPROP:inputstream.adaptive.license_type=clearkey',
+    '#KODIPROP:http-user-agent=AgentY/3.0',
+    'https://cdn.example.com/2.m3u8|Referer=https://r2.example.com/&Cookie=a=b',
+    '频道三,https://cdn.example.com/3.m3u8|User-Agent=AgentZ'
+  ].join('\n')
+  const chs = parseLivePlaylist(m3u)
+  eq(chs.length, 3, '频道数')
+  eq(chs[0].id, 'cctv1', 'tvg-id')
+  eq(chs[0].group, '央视', '多分组取首个')
+  eq(chs[0].lines[0].headers['User-Agent'], 'AgentX/2.0', 'EXTHTTP UA')
+  eq(chs[0].lines[0].headers.Referer, 'https://ref.example.com/', 'EXTHTTP Referer')
+  eq(chs[1].lines[0].url, 'https://cdn.example.com/2.m3u8', '地址尾头剥离')
+  eq(chs[1].lines[0].headers['User-Agent'], 'AgentY/3.0', 'KODIPROP UA')
+  eq(chs[1].lines[0].headers.Referer, 'https://r2.example.com/', '地址尾 Referer')
+  eq(chs[2].lines[0].headers['User-Agent'], 'AgentZ', 'txt 地址尾 UA')
+  const epgs = livePlaylistEpgUrls(m3u)
+  eq(epgs.length, 2, 'x-tvg-url 两份')
+  eq(epgs[0], 'https://epg.example.com/guide.xml', 'EPG 地址')
+})
+
+check('兼容：TVBox lives 带 epg/logo/ua，JSON 频道 tvg 字段与头', () => {
+  const refs = livePlaylistRefs({lives: [{name: '直播甲', url: 'https://live.example.com/a.m3u', epg: 'https://epg.example.com/g.xml', logo: 'https://img.example.com/l.png', ua: 'AgentT'}]})
+  eq(refs[0].epg, 'https://epg.example.com/g.xml', 'lives epg')
+  eq(refs[0].ua, 'AgentT', 'lives ua')
+  const chs = parseLiveJson([{name: '频道一', 'tvg-id': 'id1', 'tvg-logo': 'https://img.example.com/1.png', 'group-title': '央视;高清', url: 'https://cdn.example.com/1.m3u8', headers: {'user-agent': 'AgentJ'}}])
+  eq(chs[0].id, 'id1', 'JSON tvg-id')
+  eq(chs[0].group, '央视', 'JSON 分组')
+  eq(chs[0].lines[0].headers['User-Agent'], 'AgentJ', 'JSON 头归一')
+})
+
+check('EPG XMLTV：时区/正在播/下一档/按名对齐', () => {
+  const now = Date.UTC(2026, 11, 29, 12, 0, 0) // 北京时间 20:00
+  const xml = `<?xml version="1.0"?><tv>
+  <channel id="cctv1"><display-name>频道一</display-name></channel>
+  <programme start="20261229190000 +0800" stop="20261229210000 +0800" channel="cctv1"><title lang="zh">晚间新闻 &amp; 天气</title></programme>
+  <programme start="20261229210000 +0800" stop="20261229220000 +0800" channel="cctv1"><title>焦点访谈</title></programme>
+  <programme start="20261229100000 +0800" stop="20261229110000 +0800" channel="cctv1"><title>已播完</title></programme>
+  </tv>`
+  const epg = parseEpgXml(xml, now)
+  eq(epg.cctv1.now.title, '晚间新闻 & 天气', '正在播标题与实体')
+  eq(epg.cctv1.next.title, '焦点访谈', '下一档')
+  eq(epgNowText(epg, {id: 'cctv1', name: '频道一'}), '正在播：晚间新闻 & 天气', '按 id 文案')
+  eq(epgNowText(epg, {name: '频道一'}), '正在播：晚间新闻 & 天气', '按名文案')
+  eq(epgNowText(epg, {name: '不存在'}), '', '无节目空串')
+  // 归一对齐：频道名写法与节目单不一致时正在播不能整行消失。
+  eq(epgNowText(epg, {name: '频道一高清'}), '正在播：晚间新闻 & 天气', '归一后缀对齐')
+  const xml2 = '<tv><channel id="CCTV1"><display-name>CCTV1</display-name></channel><programme start="20261229190000 +0800" stop="20261229210000 +0800" channel="CCTV1"><title>新闻联播</title></programme></tv>'
+  const epg2 = parseEpgXml(xml2, now)
+  eq(epgNowText(epg2, {name: 'CCTV-1 综合高清'}), '正在播：新闻联播', 'CCTV 写法归一')
+  eq(epgNowText(epg2, {name: '央视一套'}), '正在播：新闻联播', '央视一套归一')
+})
+
+check('IPv6 提示判定 + 每日自动更新判定 + 收藏迁移', () => {
+  must(isIpv6Url('http://[2409:8c00::1]/a.m3u8'), 'IPv6 字面量')
+  must(!isIpv6Url('https://cdn.example.com/a.m3u8'), '域名不是 IPv6')
+  must(liveChannelIpv6Only({lines: [{url: 'http://[::1]/a.m3u8'}]}), '全 IPv6')
+  must(!liveChannelIpv6Only({lines: [{url: 'http://[::1]/a.m3u8'}, {url: 'https://x.example.com/a.m3u8'}]}), '有 IPv4 线路不提示')
+  const now = new Date(2026, 11, 29, 9, 0, 0).getTime()
+  const yesterday = new Date(2026, 11, 28, 9, 0, 0).getTime()
+  must(liveAutoUpdateDue({source: 'https://live.example.com/a.m3u', updatedAt: yesterday}, 0, now), '昨天更新过今天到期')
+  must(!liveAutoUpdateDue({source: 'https://live.example.com/a.m3u', updatedAt: now - 1000}, 0, now), '今天已更新不重复')
+  must(!liveAutoUpdateDue({source: '', updatedAt: yesterday}, 0, now), '文件导入无订阅链接不自动抓')
+  must(!liveAutoUpdateDue({source: 'https://live.example.com/a.m3u', updatedAt: yesterday}, now - 600000, now), '刚失败过 1 小时内不重试')
+  const favs = remapLiveFavs(
+    [{id: 'id1', name: '频道一', group: '央视'}, {id: 'id2', name: '频道二', group: '央视'}],
+    [{id: 'id1', name: '频道一高清', group: '高清'}, {id: 'id2', name: '频道二', group: '央视'}],
+    ['央视|频道一', '央视|频道二', '央视|已下架'])
+  eq(favs.join(','), '高清|频道一高清,央视|频道二,央视|已下架', '收藏按 tvg-id 迁移、找不到保留')
+})
+
+check('分组归一与排序：同类合并、常用靠前', () => {
+  eq(normLiveGroup('央视高清'), '央视', '央视高清')
+  eq(normLiveGroup('CCTV频道'), '央视', 'CCTV')
+  eq(normLiveGroup('卫视HD'), '卫视', '卫视HD')
+  eq(normLiveGroup('📺 影视专区'), '影视', '影视专区')
+  const gs = liveGroups([{group:'卫视'},{group:'央视高清'},{group:'CCTV'},{group:'其他'}])
+  eq(gs.map(g=>g.name).join(','), '央视,卫视,其他', '归一排序')
+  eq(gs[0].count, 2, '央视合并计数')
+  // 英文聚合源分组映射中文（窄胶囊截断只剩首字母无区分度）
+  eq(normLiveGroup('General'), '综合', 'General→综合')
+  eq(normLiveGroup('News'), '新闻', 'News→新闻')
+  eq(normLiveGroup('Movies'), '电影', 'Movies→电影')
+  eq(normLiveGroup('Kids'), '少儿', 'Kids→少儿')
+  eq(normLiveGroup('Sports'), '体育', 'Sports→体育')
+  eq(normLiveGroup('Entertainment'), '娱乐', 'Entertainment→娱乐')
+  eq(normLiveGroup('Undefined'), '未分类', 'Undefined→未分类')
+  eq(normLiveGroup('Some Long Group'), 'SomeLongGroup', '未收录英文组保留原名')
+  const en = liveGroups([{group:'General'},{group:'综合'},{group:'News'}])
+  eq(en.map(g=>g.name).join(','), '综合,新闻', '英文组与中文同类合并')
+  eq(en[0].count, 2, '综合合并计数')
+})
+
+check('三种源形态：无引号属性 m3u / 分组嵌套与字典 JSON / 节目单识别', () => {
+  const chs = parseLivePlaylist('#EXTM3U\n#EXTINF:-1 group-title=央视 tvg-id=cctv1,频道一\nhttps://cdn.example.com/1.m3u8')
+  eq(chs[0].group, '央视', '无引号 group-title')
+  eq(chs[0].id, 'cctv1', '无引号 tvg-id')
+  const nested = parseLiveJson([{group:'央视',channels:[{name:'频道一',url:'https://cdn.example.com/1.m3u8'}]}])
+  eq(nested[0].group, '央视', '嵌套分组')
+  const dict = parseLiveJson({'卫视':[{name:'频道二',url:'https://cdn.example.com/2.m3u8'}]})
+  eq(dict[0].group, '卫视', '字典分组')
+  must(isEpgXmlText('<?xml version="1.0"?><tv><channel id="a"><display-name>甲</display-name></channel></tv>'), 'XMLTV 识别')
+  must(!isEpgXmlText('#EXTM3U\n#EXTINF:-1,甲\nhttps://cdn.example.com/1.m3u8'), 'm3u 不是节目单')
+})
+
 
 let failed = 0
 for (const [name, ok, err] of checks) {

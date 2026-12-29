@@ -61,6 +61,26 @@ PATTERNS = [
     ("真实源站名", re.compile(r"\u516b\u6212|\u9ad8\u6e05\u0074\u0074|\u72ec\u64ad\u5e93|\u91d1\u9e70\u8d44\u6e90|\u4eba\u4eba\u5f71\u89c6|\u9ed1\u6843|\u5c0f\u679c\u5f71\u89c6"), "注释/文档写了真实源站或别家脚本名"),
     ("代理软件名", re.compile(r"(?i)\bcla" + r"sh(?:\s*mi)?\b"), "写明了使用者具体的代理软件"),
     ("真机时间戳", re.compile(r"真机\s*\d{1,2}:\d{2}"), "注释里带真机调试的具体时刻"),
+    # ---- 本轮新增面：直播聚合 / 音源 / 网盘分享 / 社区渠道 ----
+    # 直播只兼容用户自带订阅，聚合项目名与地址一律不进仓库（地址另由域名规则拦）。
+    ("直播聚合项目", re.compile(r"(?i)iptv-org|burningc4|chinese-iptv|freetv|iptv-web|wangjiayun"), "写明了第三方直播聚合项目"),
+    ("社区渠道扩展", re.compile(r"(?i)\btelegram\b|t\.me/|TG\s*群|\u9b54\u8681"), "第三方社区/群组渠道名"),
+    ("音源名", re.compile(r"(?i)\u661f\u6d77\u97f3\u6e90|fish\s*\u97f3\u6e90|lx-music|\u843d\u96ea\u97f3\u6e90"), "写明了具体第三方音源"),
+    # 网盘协议域名可保留，真实分享 ID（长串）不可；测试夹具用短 ID。
+    ("网盘分享链接", re.compile(r"mypikpak\.(?:com|net)/s/[A-Za-z0-9_-]{10,}"), "真实网盘分享链接"),
+    ("磁链", re.compile(r"magnet:\?xt=urn:btih:[0-9a-fA-F]{40}"), "真实磁力链接（顺序夹具除外）"),
+    # ---- 个人标识与凭据赋值 ----
+    ("邮箱", re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.|[A-Za-z0-9.-]+\.(?:test|example|invalid)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "个人邮箱地址"),
+    ("手机号", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "个人手机号"),
+    ("UUID", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "设备/会话 UUID"),
+    ("令牌赋值", re.compile(r"(?i)bearer\s+[A-Za-z0-9._-]{16,}|(?:refresh|access|captcha)_token\s*[:=]\s*['\"][A-Za-z0-9._-]{12,}"), "令牌字面值"),
+    # ---- 日志 / 截图 / 迭代痕迹 ----
+    ("日志时刻", re.compile(r"真机日志\s*[（(]\s*\d{1,2}:\d{2}"), "注释里带诊断日志的具体时刻"),
+    ("截图文件名", re.compile(r"IMG_\d{3,}|photo-[0-9A-Fa-f-]{8,}"), "截图文件名痕迹"),
+    ("迭代编号", re.compile(r"原型\s*\d+|测试\s*\d{2,}"), "开发期迭代编号"),
+    # ---- 真人口径规模（频道数/搜索进度同源库规模口径）----
+    ("频道规模", re.compile(r"\b\d{3,}\s*个?(?:频道|直播源)"), "描述真实直播频道规模"),
+    ("搜索进度实数", re.compile(r"全源搜索\s*\d+\s*/\s*\d+"), "真实全源搜索进度数字"),
 
     # ---- 开发期版本号（会暴露迭代历史）----
     # 首版 1.0.0 与 shim 的 __version__ 在 ALLOW 里放行。
@@ -98,7 +118,7 @@ ALLOW_DOMAINS = [
     # PikPak 分享解析的公开服务域名（功能区协议端点，非用户分享链接）
     "mypikpak.com", "mypikpak.net",
     # 音乐搜索的公开平台接口域名（只搜歌名/歌手，播放地址由用户导入的音源解析）
-    "music.163.com", "search.kuwo.cn", "img1.kuwo.cn", "c.y.qq.com",
+    "music.163.com", "163cn.tv", "search.kuwo.cn", "img1.kuwo.cn", "c.y.qq.com",
     "y.qq.com", "y.gtimg.cn", "songsearch.kugou.com", "www.kugou.com",
     "jadeite.migu.cn", "music.migu.cn", "app.c.nf.migu.cn", "d.musicapp.migu.cn", "antiserver.kuwo.cn",
     "hotword.kuwo.cn", "lyrics.kugou.com",
@@ -140,17 +160,20 @@ ALLOW = [
     # shim 对外声明的 __version__ 要与真实库对齐，不是开发期版本号
     re.compile(r"__version__"),
     # 当前正式发布版本号（定版后同步更新此行），不是开发期版本号
-    re.compile(r"1\.1\.[01]"),
+    re.compile(r"1\.(?:1\.[01]|2\.0)"),
+    # 磁链顺序夹具（0123…/89ab…）是形态测试，不是真实资源
+    re.compile(r"btih:(?:0123456789abcdef|89abcdef0123456789)"),
 ]
 
 # 允许名单只对「路径 / 域名」类规则生效（凭据与用户名一律照报）
-ALLOW_RULES = {"真实安装路径", "真实安装目录", "开发盘路径", "HTTP 域名", "局域网地址", "源库规模", "开发版本号"}
+ALLOW_RULES = {"真实安装路径", "真实安装目录", "开发盘路径", "HTTP 域名", "局域网地址", "源库规模", "开发版本号", "磁链"}
 
 # 文件名同样要体检：私有工程名、旧模块名、第三方项目名都不该出现在路径里。
 NAME_PATTERNS = [
     ("旧模块名", re.compile(r"zhanyuan", re.I), "文件名里还带着旧模块名"),
     ("私有工程名", re.compile(r"videohub-scripting", re.I), "文件名里还带着私有工程名"),
-    ("第三方项目名", re.compile(r"hmtomato|wanyuan", re.I), "文件名里带着第三方项目名"),
+    ("第三方项目名", re.compile(r"hmtomato|wanyuan|iptv-org|burningc4|freetv|telegram", re.I), "文件名里带着第三方项目名"),
+    ("截图文件名", re.compile(r"IMG_\d{3,}|photo-[0-9A-Fa-f-]{8,}", re.I), "文件名是截图原名"),
 ]
 
 TEXT_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".json", ".md", ".html", ".css",

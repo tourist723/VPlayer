@@ -1,5 +1,5 @@
 // 源库分享包离线校验：导出→导入往返不丢源。夹具全用 example 域名。
-import {buildShareBundle, isShareBundle, shareBundleEntries, planShareFiles, buildBackup, parseBackup, backupCounts, mergeSiteList, mergeLivePlaylists, mergePikpakFavs} from '../share.ts'
+import {buildShareBundle, isShareBundle, shareBundleEntries, planShareFiles, buildBackup, parseBackup, backupCounts, mergeSiteList, mergeLivePlaylists, mergePikpakFavs, mergeByKey, mergeMusicData} from '../share.ts'
 import {expandCmsSources} from '../cms.ts'
 const checks=[]
 const check=(name,fn)=>{try{fn();checks.push([name,true,''])}catch(e){checks.push([name,false,e.message])}}
@@ -106,6 +106,36 @@ check('还原合并去重：清单/直播/网盘收藏',()=>{
 })
 
 
+
+check('一键备份全模块：直播订阅/EPG/频道/收藏/追剧/历史/音乐数据往返，凭据头剥离',()=>{
+ const b=buildBackup({
+  livePlaylists:[{name:'直播甲',source:'https://c.example.com/live.m3u',epgUrl:'https://c.example.com/epg.xml',channels:[{id:'CCTV1',name:'频道1',group:'央视',logo:'https://c.example.com/l.png',lines:[{url:'https://c.example.com/1.m3u8',headers:{'User-Agent':'UA1',Referer:'https://c.example.com/',Cookie:'secret',Authorization:'Bearer x'}}]}]}],
+  liveFavs:['央视|频道1'],
+  follow:[{vodId:'v1',title:'剧甲',sourceName:'甲源',sourceFile:'甲源.py',pic:'',addedAt:1,epIndex:2,epName:'第3集',flag:'line1',seconds:30}],
+  watchHistory:[{vodId:'v2',title:'剧乙',sourceName:'乙源',sourceFile:'乙源.py',epIndex:0,epName:'第1集',seconds:10,updatedAt:2}],
+  searchHistory:['关键词甲'],pinnedSources:['甲源.py'],deletedSources:['旧源.py'],demoGone:true,searchScope:'all',http:{ua:'UA2',referer:'https://a.example.com/'},
+  musicData:{favorites:[{source:'wy',id:'1',name:'歌甲',singer:'歌手',url:'https://d.example.com/direct.mp3'}],history:[{source:'tx',id:'2',name:'歌乙'}],playlists:[{id:'p1',name:'我的歌单',songs:[{source:'wy',id:'1',name:'歌甲'}]}],searchHistory:['歌'],quality:'flac',playMode:'random'}},
+  '2026-01-01','1.1.1')
+ const back=parseBackup(JSON.parse(JSON.stringify(b)))
+ must(back.livePlaylists[0].source.includes('live.m3u')&&back.livePlaylists[0].epgUrl.includes('epg.xml'),'直播订阅/EPG 地址丢失')
+ must(back.livePlaylists[0].channels[0].id==='CCTV1'&&back.liveFavs.length===1,'频道 id/直播收藏丢失')
+ const hd=back.livePlaylists[0].channels[0].lines[0].headers
+ must(hd['User-Agent']==='UA1'&&hd.Referer&&!('Cookie' in hd)&&!('Authorization' in hd),'非凭据头保留、凭据头剥离')
+ must(back.follow.length===1&&back.watchHistory.length===1&&back.searchHistory[0]==='关键词甲','追剧/历史丢失')
+ must(back.pinnedSources[0]==='甲源.py'&&back.demoGone===true&&back.searchScope==='all'&&back.http.ua==='UA2','置顶/偏好丢失')
+ must(back.musicData.favorites.length===1&&back.musicData.playlists[0].songs.length===1&&back.musicData.quality==='flac','音乐数据丢失')
+ must(!JSON.stringify(back).includes('direct.mp3')&&!JSON.stringify(back).includes('secret'),'直链/凭据不应进备份')
+ const c=backupCounts(back)
+ must(c.follow===1&&c.watchHistory===1&&c.musicFavs===1&&c.musicPlaylists===1,'扩展计数不对')
+ const fm=mergeByKey(back.follow,back.follow,f=>f.sourceFile+'|'+f.vodId)
+ must(fm.added===0&&fm.list.length===1,'追剧合并去重')
+ const mm=mergeMusicData(back.musicData,back.musicData)
+ must(mm.data.favorites.length===1&&mm.data.playlists.length===1&&mm.data.playlists[0].songs.length===1,'音乐数据合并去重')
+ // 旧版备份（无扩展字段）仍可解析，扩展字段给空默认值
+ const old=parseBackup({vplayerBackup:1,sources:[],livePlaylists:[],liveFavs:[]})
+ must(old&&Array.isArray(old.follow)&&old.musicData.favorites.length===0,'旧备份兼容')
+})
+
 check('音乐源备份往返：地址+正文+去重',()=>{
  const b=buildBackup({musicSources:[
   {name:'音源甲',url:'https://example.com/a.js',enabled:true,code:'// lx'},
@@ -117,6 +147,57 @@ check('音乐源备份往返：地址+正文+去重',()=>{
  must(back.musicSources[1].enabled===false&&back.musicSources[1].code==='// pasted','粘贴音源正文/停用保留')
  must(backupCounts(back).musicSources===2,'音乐源计数')
 })
+// 音乐源合并还原不重复：mock 宿主 Storage/FileManager 后真实走 importMusicSources，
+// 同一份备份还原两次，第二次应全部跳过（此前无地址的粘贴源只比地址、次次重复）。
+await (async()=>{
+ const name='音乐源合并还原两次不重复（同地址/同指纹跳过，覆盖不变）'
+ try{
+  const files=new Map(),storage=new Map()
+  globalThis.Storage={get:k=>storage.get(k),set:(k,v)=>storage.set(k,v)}
+  globalThis.FileManager={documentsDirectory:'/docs',
+   exists:async p=>files.has(p),createDirectory:async()=>{},
+   readDirectory:async dir=>[...files.keys()].filter(p=>p.startsWith(dir+'/')).map(p=>p.slice(dir.length+1)),
+   readAsString:async p=>{if(!files.has(p))throw new Error('missing '+p);return files.get(p)},
+   writeAsString:async(p,c)=>{files.set(p,String(c))},
+   remove:async p=>{files.delete(p)}}
+  const lxCode=tag=>'// @name 音源'+tag+'\n/*'+tag+'*/ lx.on(\'request\',function(){});lx.send(\'inited\',{sources:{wy:{qualitys:[\'128k\']}}});'
+  const codeA=lxCode('甲'),codeB=lxCode('乙'),codeC=lxCode('丙')
+  globalThis.fetch=async()=>({ok:true,status:200,text:async()=>codeC})
+  const {importMusicSources,loadMetas}=await import('../music.ts')
+  const backup=[
+   {name:'音源甲',url:'https://example.com/a.js',enabled:true,code:codeA},
+   {name:'音源乙',url:'',enabled:false,code:codeB},
+   {name:'音源丙',url:'https://example.com/c.js',enabled:true,code:''},
+  ]
+  const first=await importMusicSources(backup,false)
+  must(first.added===3&&first.skipped===0&&first.failed===0,'首次合并应新增 3，实际 '+JSON.stringify(first))
+  must(loadMetas().length===3,'首次合并后应有 3 个音源')
+  must(loadMetas().some(m=>m.enabled===false),'粘贴源停用状态应保留')
+  const second=await importMusicSources(backup,false)
+  must(second.added===0&&second.skipped===3&&second.failed===0,'第二次合并应全跳过，实际 '+JSON.stringify(second))
+  must(loadMetas().length===3,'还原两次后仍应只有 3 个音源，实际 '+loadMetas().length)
+  // 同内容换地址/换空白靠指纹跳过；同地址换内容靠地址跳过。
+  const variant=await importMusicSources([
+   {name:'音源甲副本',url:'https://example.com/other.js',code:codeA.replace(/;/g,';\n  ')},
+   {name:'音源甲新版',url:'https://example.com/a.js',code:lxCode('丁')},
+  ],false)
+  must(variant.added===0&&variant.skipped===2,'同指纹/同地址应跳过，实际 '+JSON.stringify(variant))
+  must(loadMetas().length===3,'变体还原后仍应只有 3 个音源')
+  // 只有地址的条目下载到与已有源相同正文（mock fetch 返回音源丙正文）也跳过。
+  const fetched=await importMusicSources([{name:'音源丙镜像',url:'https://example.com/mirror.js',code:''}],false)
+  must(fetched.added===0&&fetched.skipped===1&&loadMetas().length===3,'下载后同指纹应跳过，实际 '+JSON.stringify(fetched))
+  // 覆盖还原不变：先清空再写入同一份备份，数量不翻倍；之后合并仍全跳过。
+  const over=await importMusicSources(backup,true)
+  must(over.added===3&&over.skipped===0&&over.failed===0,'覆盖还原应新增 3，实际 '+JSON.stringify(over))
+  must(loadMetas().length===3,'覆盖还原后应有 3 个音源')
+  const again=await importMusicSources(backup,false)
+  must(again.added===0&&again.skipped===3&&loadMetas().length===3,'覆盖后再合并应全跳过')
+  // 备份内部重复（同一粘贴源出现两次）只进一份。
+  const batch=await importMusicSources([...backup,backup[1]],true)
+  must(batch.added===3&&batch.skipped===1&&loadMetas().length===3,'备份内部重复应只进一份，实际 '+JSON.stringify(batch))
+  checks.push([name,true,''])
+ }catch(e){checks.push([name,false,e.message])}
+})()
 let failed=0
 for(const [name,ok,err] of checks){if(ok)console.log(`PASS ${name}`);else{failed++;console.log(`FAIL ${name}  -> ${err}`)}}
 console.log(`\n${checks.length-failed}/${checks.length} 通过`)

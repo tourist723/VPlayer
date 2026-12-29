@@ -473,7 +473,7 @@ check('链标识隔离 + 首字节探针 + 旧索引迁移', () => {
   eq(unkFull.ok, false, '未知头不登记完整')
   for (const f of ['pikpak_cache.ts','pikpak_host.ts','bridge.ts']) {
     const src = readFileSync(new URL('../' + f, import.meta.url), 'utf8')
-    must(!/structureUnknown|tailHex|8388608/.test(src), f + ' 无原型12 探针构造（编译失败嫌疑）')
+    must(!/structureUnknown|tailHex|8388608/.test(src), f + ' 无早期探针构造（编译失败嫌疑）')
   }
   const bad = verifyCacheBytes({fileName: 'a.mp4', expectedSize: 64, actualSize: 64,
     readAt: readAtOf(new Uint8Array(64))})
@@ -535,14 +535,14 @@ check('MPEG-TS 容器识别：登记完整不重下，remux 接线', () => {
   must(runtime.includes('remux_ts_to_mp4') && runtime.includes('remuxTsCache'), 'runtime remux op')
   must(runtime.includes('_hevc_sps_info') && runtime.includes('track["width"], track["height"]'), 'HEVC 宽高写入视频轨')
   must(hostSrc.includes('videoFrames') && hostSrc.includes('audioDuration'), 'remux diag 完整性字段')
-  must(!/structureUnknown|tailHex|8388608/.test(hostSrc), '不引入原型12探针构造')
+  must(!/structureUnknown|tailHex|8388608/.test(hostSrc), '不引入早期探针构造')
 })
 
 check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(viewSrc.includes('const inResult ='), '结果阶段判定')
-  must(viewSrc.includes('if (!playing && !inResult) sections.push('), '首页区块仅非结果非播放时显示')
-  must(viewSrc.includes('if (!playing && currentRef && stack.length)'), '结果页播放时隐藏跳播放器')
+  must(viewSrc.includes('props.section === "files"') && viewSrc.includes('props.section === "favs"') && viewSrc.includes('props.section === "cache"'), '网盘抽屉子 tab 文件/收藏/缓存过滤缺失')
+  must(viewSrc.includes('if (!playing && currentRef && stack.length'), '结果页播放时隐藏跳播放器')
   must(!viewSrc.includes('title="缓存队列"'), '独立缓存队列区块删除')
   must(viewSrc.includes('缓存列表') && viewSrc.includes('title="缓存管理"'), '队列合并进缓存管理')
   must(viewSrc.includes('enqueueCache(ref: ShareRef, file: ShareFile, wantPlay = false)'), '缓存默认静默不设播放意图')
@@ -578,15 +578,18 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   must(viewSrc.includes('未回填原因') && viewSrc.includes('file_info 无缩略图字段'), '原链接封面补查失败原因 diag')
   const pikSrc = readFileSync(new URL('../pikpak_cache.ts', import.meta.url), 'utf8')
   must(pikSrc.includes('captchaCache') && pikSrc.includes('Promise.all([worker()'), 'captcha 跨客户端缓存+并行补查提速')
-  must(viewSrc.includes('systemImage="house"') && viewSrc.includes('setCurrentRef(null); setStack([]); setFiles([]); setNextPage("")'), '结果页首页键回网盘 tab 首页')
+  must(viewSrc.includes('systemImage="house"') && viewSrc.includes('setCurrentRef(null); setStackAll([]); setFiles([]); setNextPage("")'), '结果页首页键回网盘 tab 首页')
   must((viewSrc.match(/title="" systemImage=/g) || []).length === 4 && (viewSrc.match(/width=\{quarterButtonWidth\(\)\}/g) || []).length === 4, '结果页首页/返回/筛选/收藏四按钮只保留图标等宽排列')
   must(viewSrc.includes('systemImage="chevron.left"') && viewSrc.includes('void goBack()'), '结果页加回返回按钮')
   must(viewSrc.includes('title={showFavs ? "收起收藏"') && !viewSrc.includes('<Text font="footnote">{"收藏列表'), '收藏收起行与其它按钮同半宽胶囊风格')
   must(viewSrc.includes('"查看缓存（" + String(tasks.length) + "）"') && !viewSrc.includes('个任务）"'), '查看缓存按钮文字完整不截断')
   must(viewSrc.includes('xmark.circle.fill') && viewSrc.includes('action={() => setInput("")}'), '链接输入框 × 一键清除')
-  must(viewSrc.includes('useState(false)') && viewSrc.includes('showFavs ? favRows : null') && viewSrc.includes('backfillFavMeta()'), '收藏列表默认收起，展开补查名称封面')
+  must(viewSrc.includes('const [showFavs, setShowFavs] = useState(false)') && viewSrc.includes('{showFavs ? favRows : null}') && !viewSrc.includes('showFavs || props.section === "favs" ? favRows') && viewSrc.includes('backfillFavMeta()'), '收藏列表默认收起（收藏子 tab 不强制展开），展开/收起只认开关，展开补查名称封面')
   must(viewSrc.includes('shareMeta(page.files)') && viewSrc.includes('fetchFavMeta(ref)'), '收藏链接自动获取名称和封面')
-  must(viewSrc.includes('DragGesture') && viewSrc.includes('simultaneousGesture={backSwipe}') && viewSrc.includes('dx < 60'), '结果页右划返回上级')
+  must(viewSrc.includes('stackRef.current.length > 1') && viewSrc.includes('stackRef.current.slice(0, -1)') && viewSrc.includes('stackRef.current.concat([level])'), '返回逐级回退读最新浏览栈镜像，不被旧闭包栈带回文件页')
+  const indexSrc = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
+  must(viewSrc.includes('void openShare(ref, item.title, "favs")') && viewSrc.includes('resultOriginRef.current = origin === "favs" ? "favs" : "files"') && viewSrc.includes('props.onExitResult(origin)') && indexSrc.includes("onExitResult={(origin:string)=>setPikSub(origin==='favs'?'favs':'files')}"), '收藏进入的结果页逐级退到最底层回收藏 tab，粘贴进入回文件页')
+  must(!viewSrc.includes('backSwipe') && viewSrc.includes('左右滑已统一为子 tab 切换') && viewSrc.includes('void goBack()'), '文件夹返回只用按钮，左右滑统一子 tab 切换不双触发')
   must(viewSrc.includes('videoOnly') && viewSrc.includes('f.kind === "video" || f.kind === "folder"'), '筛选按钮只显示视频（保留文件夹导航）再点关闭')
   must(viewSrc.includes('task.status === "running" ? "systemOrange"'), '缓存中状态黄色显示（与源链接收藏同色 systemOrange）')
 })
@@ -684,6 +687,34 @@ check('删除彻底：全部链+兄弟文件+孤儿计划', () => {
   must(runtime.includes('os.remove(out_path)') &&
     runtime.includes('os.remove(path + ".seekfix.mp4")'),
     'remux/seek 修复失败清半成品')
+})
+
+check('网盘收藏打开提示与清除已结束按钮', () => {
+  const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(!viewSrc.includes('title="清除已结束"'), '缓存管理不再有清除已结束按钮')
+  must(viewSrc.includes('getCacheQueue().clearFinished()'),
+    '清理全部缓存内部仍清已结束任务记录')
+  must(viewSrc.includes('setOpeningFavAll(item.key)') &&
+    viewSrc.includes('if (openingFavRef.current) return'),
+    '收藏链接点击标记打开中且防重复点')
+  must(viewSrc.includes('openingFav === item.key') &&
+    viewSrc.includes('正在打开…') &&
+    viewSrc.includes('disabled={!!openingFav}'),
+    '收藏行内转圈打开中且按钮禁用')
+  must(!viewSrc.includes('正在打开收藏链接…'),
+    '收藏打开不再上方通知栏播报，只保留行内转圈')
+  must(viewSrc.includes('setOpeningFavAll("")'),
+    '打开结束清打开中状态')
+  must(viewSrc.includes('setOpeningFolderAll(file.id)') &&
+    viewSrc.includes('if (!client || busy || openingFolderRef.current) return'),
+    '文件夹点击标记打开中且防重复点')
+  must(viewSrc.includes('openingFolder === file.id') &&
+    viewSrc.includes('disabled={file.kind === "folder" && !!openingFolder}'),
+    '文件夹行内转圈打开中且文件夹行禁用')
+  must(!viewSrc.includes('key="r-busy"'),
+    '打开文件夹不再上方通知栏播报，只保留行内转圈')
+  must(viewSrc.includes('setOpeningFolderAll("")'),
+    '文件夹打开结束清打开中状态')
 })
 
 let failed = 0
