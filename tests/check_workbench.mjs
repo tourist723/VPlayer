@@ -51,6 +51,15 @@ check('桥：结果行按内容定位、瞬间失败重试一次', () => {
   must(/Date\.now\(\)-t0>3000/.test(bridge), '重试没有「只对瞬间失败重跑」的判据')
 })
 
+check('桥：宿主授权失效单独归类、搜索前探活', () => {
+  must(bridge.includes("export function isHostAuthError"), '缺少授权失效判据')
+  must(bridge.includes("'auth'"), 'ErrKind 缺 auth 类')
+  must(bridge.includes('export async function probeSearchBridge'), '缺少搜索前探活')
+  must(index.includes('await probeSearchBridge()'), '全源搜索前没有探活')
+  must(index.includes('authStopped'), '授权停搜没有独立标记（提示会被已停止覆盖）')
+  must(!index.includes('protoBad>=slice.length'), '授权判定仍依赖整批协议异常计数')
+})
+
 check('地址分类：网页绝不交给播放器', () => {
   must(/type UrlKind='hls'\|'video'\|'page'\|'other'/.test(index), '缺少地址分类 UrlKind')
   must(/function urlKind\(/.test(index), '缺少 urlKind()')
@@ -89,7 +98,7 @@ check('同源换线路：最多试 3 条，不跨源', () => {
 })
 
 check('选集只列有播放地址的集', () => {
-  must(/const usable=episodes\.filter\(e=>!!e\.id\)/.test(index), '选集没有过滤掉没有播放地址的集')
+  must(/const usable=episodes\.filter\(e=>!!e\.id\)/.test(index)&&index.includes('detailDerivedRef'), '选集没有过滤掉没有播放地址的集（详情页内过滤，隐藏时不构造）')
   must(/集源站没给播放地址，无法播放，已略过/.test(index), '略过的集数没有说明')
 })
 
@@ -104,7 +113,7 @@ check('选集标题：显示当前播放第几集', () => {
 check('源库置顶：多选、持久化、全源搜索与源站列表都优先', () => {
   must(index.includes("Storage.get<string[]>('pinnedSrc')"), '置顶没有持久化到 Storage')
   must(index.includes('function pinList()') && index.includes('function togglePin('), '缺少置顶读写与开关')
-  must(/const \[pins,setPins\]=useState<string\[\]>\(pinList\(\)\)/.test(index), '置顶没有进 state')
+  must(index.includes('pins:pinList()')&&index.includes('useState<string[]>(bootSnapRef.current.pins)'), '置顶没有进 state')
   must(/\.slice\(\)\.sort\(\(a,b\)=>pinRank\(a\.file\)-pinRank\(b\.file\)\)/.test(index), '源库没有把置顶排到最前')
   must(index.includes("title={pinRank(s.file)<999?'★':'☆'}"), '源库没有 ☆/★ 置顶按钮')
   must(/const pinHits=targets\.filter\(s=>pinRank\(s\.file\)<999\)\.length/.test(index), '全源搜索没有统计置顶命中')
@@ -125,7 +134,7 @@ check('取详情可打断：不让人干等超时', () => {
 })
 
 check('慢源软提示：先橙后红，起播后收掉', () => {
-  must(/const DETAIL_TIMEOUT=12000/.test(index) && /const DETAIL_GIVEUP=30000/.test(index), '详情超时阈值不对')
+  must(/const DETAIL_TIMEOUT=12000/.test(index) && /const DETAIL_GIVEUP=45000/.test(index), '详情超时阈值不对')
   must(/const PLAY_SOFT=12000/.test(index) && /const PLAY_TIMEOUT=20000/.test(index), '播放超时阈值不对')
   must(index.includes('{!playErr&&playWait?<VpStatus busy text={playWait} color="systemOrange"/>'), '播放软提示没有单独渲染')
   must(index.includes('{!detailErr&&detailWait?<VpStatus busy text={detailWait} color="systemOrange"/>'), '详情软提示没有单独渲染')
@@ -137,7 +146,7 @@ check('内置示例源：离线、无真实站点', () => {
 })
 
 check('版本与文档口径一致', () => {
-  must(/const VER='1\.2\.1'/.test(index), 'VER 不是 1.2.1')
+  must(/const VER='1\.3\.0'/.test(index), 'VER 不是 1.3.0')
   must(/const BETA=false/.test(index), 'BETA 没关掉（界面会显示「测试版」）')
   must(scriptJson.version === VER_OF_INDEX, 'script.json 版本与 index.tsx 不一致')
   must(scriptJson.description === '在 iPhone / iPad 的 Scripting 里运行的媒体播放工作台：视频源搜索播放、音乐、直播与网盘分享缓存；不含任何内容与真实站点源', 'script.json 描述没跟上本版')
@@ -225,11 +234,12 @@ check('搜索不再弹换源提示', () => {
   must(!/「源库 → ▶全部源」选中要用的源/.test(index), '仍保留旧的换源提示文案')
 })
 
-check('分享包导入保留源扩展名', () => {
-  // 分享包条目 name 是显示名不带扩展名、ext 单独给出；toEntry 只从 name 猜
+check('视频备份导入保留源扩展名', () => {
+  // 视频备份条目 name 是显示名不带扩展名、ext 单独给出；toEntry 只从 name 猜
   // 会把 py/js 源落成 .json，运行时按扩展名分发就执行不了。
-  must(index.includes("['py','js','json'].includes(given)"), 'toEntry 没有优先用条目显式 ext（分享包 py/js 源会落成 .json）')
-  must(index.includes('分享源库') && index.includes('isShareBundle'), '分享源库按钮或分享包识别缺失')
+  must(index.includes("['py','js','json'].includes(given)"), 'toEntry 没有优先用条目显式 ext（视频备份 py/js 源会落成 .json）')
+  must(index.includes('title="导出视频备份"') && index.includes('isVideoBackup'), '导出视频备份按钮或视频备份识别缺失')
+  must(!/分享库|分享源|分享包/.test(index), '界面仍有分享旧说法（应统一为备份）')
 })
 
 check('截断订阅抢救解析', () => {
@@ -250,17 +260,17 @@ check('名称统一 VPlayer：旧名只许出现在迁移代码与 CHANGELOG 历
   const docs = [readme, read('SECURITY.md'), demoSrc, disclaimer, read('CONTRIBUTING.md'), licenseText]
   must(!/videohub/i.test(docs.join('')), '文档仍有旧名 VideoHub/videohub（CHANGELOG 历史条目除外）')
   // 源码口径：迁移执行块与 migrate.ts 是旧目录名字面量的合法落点，
-  // share.ts 只许保留旧分享标记 videohubShare 一处导入兼容。
+  // share.ts 只许保留旧备份标记 videohubShare 一处导入兼容。
   const code = stripMig(index) + bridge + runtime + stripMig(share).replace(/videohubShare/g, '')
-  must(!/videohub/i.test(code), '源码仍有旧名 VideoHub/videohub（迁移代码与旧分享标记兼容除外）')
+  must(!/videohub/i.test(code), '源码仍有旧名 VideoHub/videohub（迁移代码与旧备份标记兼容除外）')
   must(!/'vh[A-Z]/.test(stripMig(index) + bridge), 'Storage 键仍有 vh* 前缀（应统一 vp*，迁移对照表在 migrate.ts）')
   must(index.includes('navigationTitle="视频"') && index.includes('welcomePage'), '视频抽屉 navigationTitle/入口守门缺失')
   must(index.includes("'VPlayer','sources'") && index.includes("'VPlayer','logs'") &&
        index.includes("'VPlayerRun'"), '数据目录/日志目录/运行目录没有统一到 VPlayer')
-  must(index.includes('vplayer-sources.json') && index.includes('vplayer-source-links.txt'),
-       '分享文件名没有统一到 vplayer-*')
-  must(share.includes('vplayerShare') && share.includes('videohubShare'),
-       '分享标记应导出 vplayerShare 且导入兼容旧标记 videohubShare')
+  must(index.includes('vplayer-backup-video.json') && index.includes('vplayer-backup-source-links.txt'),
+       '备份文件名没有统一到 vplayer-backup-*')
+  must(share.includes('vplayerVideoBackup') && share.includes('vplayerShare') && share.includes('videohubShare'),
+       '备份标记应导出 vplayerVideoBackup 并兼容旧标记')
   must(bridge.includes("'VPlayer','net_policy.json'"), 'bridge policyPath 不是新目录')
   // 自动迁移接线：双旧目录、纯层计划、新标记、键名迁移、启动顺序。
   must(index.includes('migrateLegacyAppDir') && index.includes('vpDirMigrated') &&
@@ -281,8 +291,8 @@ check('名称统一 VPlayer：旧名只许出现在迁移代码与 CHANGELOG 历
 
 check('统一底部栏：主栏/各模块子栏/音乐同规格 返回/发现/搜索/歌单/我的', () => {
   const mv=read('music_view.tsx')
-  must(index.includes('musicMounted?<ZStack') && index.includes('onBack={closeMusic}') && index.includes('pauseSignal={musicPauseSignal}'), '音乐视图没有常驻挂载/暂停信号')
-  must(mv.includes('props.pauseSignal') && mv.includes('主界面播放其他音频，音乐已暂停'), '其他音频触发时音乐没有暂停')
+  must(index.includes('key="vpSlotMusic"') && index.includes('key="vpSlotVideo"') && index.includes('key="vpSlotWelcome"') && index.includes('onBack={closeMusic}') && index.includes('pauseSignal={musicPauseSignal}'), '音乐视图没有常驻挂载/暂停信号')
+  must(mv.includes('props.pauseSignal') && mv.includes('音乐已暂停（小唱片单击/其他模块起播）'), '其他音频/小唱片单击触发时音乐没有暂停')
   must(index.includes('sourcesSignal={musicSourcesEpoch}') && index.includes('setMusicSourcesEpoch((v:number)=>v+1)'), '还原后没有通知音乐视图刷新音源列表')
   must(mv.includes('props.sourcesSignal') && mv.includes('还原后音乐源列表已刷新'), '音乐视图收到还原信号没有重读音源列表')
   must(!mv.includes('sourceOpen') && !mv.includes('<Chip title="推荐"') && !mv.includes('<Chip title="歌单"') && mv.includes('<Text tag="wy">网易云</Text>') && mv.includes('<Text tag="mg">咪咕</Text>'), '发现页四按钮未删/源站五站未平铺')
@@ -294,7 +304,7 @@ check('统一底部栏：主栏/各模块子栏/音乐同规格 返回/发现/�
   const order=['返回','发现','搜索','歌单','我的'].map(t=>mv.indexOf('title:"'+t+'"'))
   must(order.every((v,i)=>v>0&&(i===0||v>order[i-1])), '音乐底部栏顺序不对（应为返回/发现/搜索/歌单/我的）')
   must(mv.includes('{miniPlayer}') && mv.includes('height: 52'), '音乐 miniPlayer 须定高定宽挂统一栏上方')
-  must(mv.includes('musicPage("discover"') && mv.includes('opacity={page === value ? 1 : 0.01}'), '音乐子页须常驻叠放保状态')
+  must(mv.includes('page === "discover" && props.active !== false ? musicPage("discover"') && mv.includes('discoverCache') && mv.includes('musicDraft') && !mv.includes('opacity={page === value ? 1 : 0.01}'), '音乐子页须轻常驻：只构造当前页，草稿/发现缓存保状态，播放与队列在 MusicView 仓')
   must(index.includes('musicCloseAtRef') && index.includes("drawer===''?welcomePage:null"), '返回须回欢迎页')
   must(mv.includes('SOURCE_PLATFORMS') && mv.includes('platformPlaylists(sourcePlatform') && mv.includes('PLATFORM_CHARTS[sourcePlatform]'), '发现页源站平铺没有按源站加载推荐/榜单')
   must(!mv.includes('<Section title="关于">'), '音乐内关于版本介绍没有删除')
@@ -304,30 +314,56 @@ check('统一底部栏：主栏/各模块子栏/音乐同规格 返回/发现/�
   must(mt.includes('enrichQqCounts') && mt.includes('total_song_num'), 'QQ 歌单数量没有用详情 total_song_num 回填')
   must(mt.includes('song_begin=${begin}') && mt.includes('pn=${pn}&rn=100') && mt.includes('page=${page}') || mt.includes('enrichQqCounts'), '歌单详情没有全量分页')
   must(mt.includes('searchSongs(platform, p.name, 1, 50)'), '伪歌单数量须与详情同口径拉 50 首实数，不得写假 trackCount')
-  must(mv.includes('buttonStyle="plain"') && mv.includes('只记播放历史，绝不自动加入收藏'), '歌曲行按钮未 plain 化/播放自动收藏未防')
+  must(!mv.includes('buttonStyle="plain"') && mv.includes('只记播放历史，绝不自动加入收藏'), '歌曲行按钮须 borderless 按下反馈（全仓统一不用 plain）/播放自动收藏未防')
   must(mv.includes('pendingDelete') && mv.includes('确认删除'), '音源删除没有二次确认')
   must(mv.includes('function switchSource') && mv.includes('too-short') && mv.includes('buffer-timeout'), '手动/自动切源缺失')
   must(index.includes('musicFloat') && index.includes('function MusicFloatButton') && index.includes("bottom={topJump?154:90}"), '主界面转圈小唱片浮标缺失/回顶部出现时未上移避让')
-  must(index.includes("const topJump=drawer==='home'&&homeTab==='result'") && index.includes("key={'musicFloat'+String(topJump?154:90)}"), '切出结果页后 topJump 须为假小唱片回原位，统一栏上方恒定高度、回顶部时再上移，浮标按 bottom 重挂载')
+  must(index.includes("const topJump=drawer==='home'&&homeTab==='result'") && index.includes("key={'musicFloat'+String(topJump?154:90)+(musicFloat.playing?'p':'s')}"), '切出结果页后 topJump 须为假小唱片回原位，统一栏上方恒定高度、回顶部时再上移，浮标按 bottom 重挂载')
   must(index.includes('alignment="bottomTrailing"') && index.includes('padding={{bottom:props.bottom}}') && index.includes('placeholder={<Image systemName="music.note"'), '小唱片浮标须 overlay 右下对齐+底部留白避 tab+封面占位')
-  must(!index.includes('setDiscAngle((a:number)=>(a+3)%360),50') && index.includes('setDiscAngle((a:number)=>(a+6)%360),100') && index.includes('nowMs-lastRefresh<2500') && index.includes('void pump()},800') && mv.includes('Math.floor(pos) !== Math.floor(prevPos)'), '放音乐+全源搜索卡顿：旋转须隔离组件降频、搜索增量刷新/流式读取/歌词计时须节流')
-  must(index.includes("const circleToolbarButton=(icon:string,action:()=>void)") && index.includes("circleToolbarButton('xmark',closeScript)") && index.includes("circleToolbarButton('minus',minimizeScript)") && (index.match(/circleToolbarButton\(/g)||[]).length===2 && !index.includes('toolbar={closeToolbar}') && !index.includes('toolbar={props.toolbar}') && index.includes('const closeOverlay=') && (index.match(/\{closeOverlay\}/g)||[]).length===1 && !index.includes('frame={{height:84}}') && index.includes('frame={{width:32,height:32}} contentShape="rect" background={{style:"white"') && index.includes('foregroundStyle="#111111" frame={{width:16,height:16}}') && !index.includes('title="最小化"') && !index.includes('title="关闭"'), '关闭/最小化须同一自绘函数同尺寸同底色同图标色，仅符号不同')
+  must(!index.includes('setDiscAngle((a:number)=>(a+3)%360),50') && index.includes('setDiscAngle((a:number)=>(a+30)%360),500') && mv.includes('function BigDisc') && (mv.match(/setAngle\(\(a\) => \(a \+ 15\) % 360\), 500/g)||[]).length===2 && index.includes('nowMs-lastRefresh<2500') && index.includes('void pump()},800') && mv.includes('Math.floor(pos) !== Math.floor(prevPos)'), '放音乐+全源搜索卡顿：旋转须隔离组件降频、搜索增量刷新/流式读取/歌词计时须节流')
+  must(index.includes("const circleToolbarButton=(icon:string,label:string,action:()=>void)") && index.includes("circleToolbarButton('xmark','关闭脚本',closeScript)") && index.includes("circleToolbarButton('minus','最小化脚本',minimizeScript)") && (index.match(/circleToolbarButton\(/g)||[]).length===2 && !index.includes('toolbar={closeToolbar}') && !index.includes('toolbar={props.toolbar}') && index.includes('const closeOverlay=') && (index.match(/\{closeOverlay\}/g)||[]).length===1 && !index.includes('frame={{height:84}}') && index.includes('frame={{width:44,height:44}} contentShape="rect"><VStack frame={{width:32,height:32}} background={{style:"white"') && index.includes('foregroundStyle="#111111" frame={{width:16,height:16}}') && !index.includes('title="最小化"') && !index.includes('title="关闭"'), '关闭/最小化须同一自绘函数同尺寸同底色同图标色，仅符号不同')
   must(mv.includes('sourceIdRef') && !mv.includes('sourceIdxRef') && mv.includes('只有一个启用音源') && mv.includes('已切换到音源') && mv.includes('当前音源：') && mv.includes('resumeAt'), '手动切源须按音源 id 跟踪、保留进度、当前/目标音源明确反馈')
   must(index.includes('Script as any).minimize') && index.includes('onResume'), '最小化按钮/恢复呈现缺失')
   must(mt.includes('/VPlayer/music-sources') && mt.includes('legacySourceDir') && mt.includes('metas.json') && mt.includes('目录里实际 .js 文件扫描'), '音乐源须统一 Documents/VPlayer/music-sources+旧目录迁移+metas镜像+备份扫描兜底')
   must(mt.includes('crossSourcePlaylists') && mt.includes('跨源站兜底') && mt.includes('cleanPlaylists'), '发现页空值没有跨源站兜底/空值过滤')
-  must(index.includes('playerSignal={musicPlayerSignal}') && index.includes('action={openMusicPlayer}') && !index.includes('musicFloat.playing?openMusic:') && mv.includes('props.playerSignal') && mv.includes('进入大唱片播放器页'), '点小唱片播放/暂停都须进大唱片播放器页，不再暂停续播分流')
+  must(index.includes('playerSignal={musicPlayerSignal}') && index.includes('action={tapMusicFloat}') && index.includes('resumeSignal={musicResumeSignal}') && mv.includes('props.playerSignal') && mv.includes('进入大唱片播放器页') && mv.includes('小唱片点击续播'), '小唱片单击暂停/播放、双击进播放器页')
+  // 小唱片单击/双击判读：单击等 320ms 双击窗口，窗口内第二击取消
+  // 单击改开播放器；单击暂停清自动续播意图（手动暂停不擅自恢复），
+  // 点 ×/进音乐抽屉清待判单击防迟到触发。
+  must(index.includes('musicFloatTapTimerRef') && index.includes('function tapMusicFloat()') && index.includes('clearMusicFloatTap();openMusicPlayer()') && index.includes('if(musicPlayingRef.current)pauseMusicFloat();else resumeMusicFloat()') && index.includes('function pauseMusicFloat(){cancelMusicAutoResume();musicAutoResumeRef.current=false'), '小唱片单击暂停/播放、双击进播放器判读缺失')
+  must(index.includes("if(v==='music'){clearMusicFloatTap();") && index.includes('onClose={()=>{clearMusicFloatTap();setMusicFloat(null)'), '进音乐抽屉/点 × 须清小唱片待判单击')
   must(index.includes('active={musicOpen}') && mv.includes('activeRef.current') && mv.includes('activeRef.current && Math.floor(pos)') && mv.includes('playing={playing && props.active !== false}'), '音乐抽屉隐藏时须冻结计时/唱片 UI 更新，避免搜索后残留卡顿')
   must(!mv.includes('checkmark.circle.fill') && mv.includes('pickerStyle="segmented"'), '音源展开还有勾选按钮或未改一行站名')
   // 空状态行动按钮自绘居中：宿主 title+systemImage+borderedProminent 预留图标位挤偏文字
   const pv=read('pikpak_view.tsx')
-  must(index.includes('function VpActionButton') && index.includes('frame={{width:168,height:40}}') && index.includes('<VpActionButton title={props.actionTitle}') && !index.includes('title={props.actionTitle} systemImage={props.actionIcon}'), '空状态行动按钮须自绘居中胶囊定宽168高40，不得宿主 title+图标偏心')
-  must(pv.includes('<ActionButton title={props.actionTitle}') && pv.includes('prominent width={168}') && !pv.includes('buttonStyle="borderedProminent"'), '网盘空状态行动按钮须走自绘 ActionButton 定宽168高40居中')
-  must(index.includes('frame={{height:40}} contentShape="rect" glassEffect') && index.includes('function VpChip'), '筛选胶囊须定高40有无图标同高且整框命中（36太矮易点偏）')
+  must(index.includes('function VpActionButton') && index.includes('frame={{width:168,height:44}}') && index.includes('<VpActionButton title={props.actionTitle}') && !index.includes('title={props.actionTitle} systemImage={props.actionIcon}'), '空状态行动按钮须自绘居中胶囊定宽168高44，不得宿主 title+图标偏心')
+  must(pv.includes('<ActionButton title={props.actionTitle}') && pv.includes('prominent width={168}') && !pv.includes('buttonStyle="borderedProminent"'), '网盘空状态行动按钮须走自绘 ActionButton 定宽168高44居中')
+  must(index.includes('frame={{height:44}} contentShape="rect" glassEffect') && index.includes('function VpChip'), '筛选胶囊须定高44有无图标同高且整框命中')
+  // HIG 安全批：共享定高44、音乐 Chip 对齐、图标命中44、翻页统一、
+  // 奇数间距归标尺、次要色统一、封面圆角封顶12、结果元信息居中、无音源卡同规格
+  must(pv.includes('height: 44') && !pv.includes('height: 40') && mv.includes('frame={{ height: 44 }}') && mv.includes('function Chip'), '共享组件/音乐 Chip 须定高44')
+  must(pv.includes('<ZStack frame={{ width: 44, height: 44 }}') && index.includes('frame={{width:44,height:44}}') && mv.includes('frame={{ width: 44, height: 44 }}'), '独立图标钮命中须44')
+  must(index.includes('function VpPager') && (index.match(/<VpPager /g)||[]).length===6 && (index.match(/title="上一页"/g)||[]).length===1, '翻页须统一 VpPager（6 处共用一套）')
+  must(!/spacing=\{[13579]\}/.test(index+mv+pv), '奇数间距须归偶数标尺')
+  must(!index.includes('systemGray') && !pv.includes('systemGray') && !mv.includes('"#9CA3AF" frame') && !mv.includes(': "#9CA3AF"}'), '次要色须统一 SECONDARY，不得 systemGray/硬编码灰')
+  must(mv.includes('Math.min(12, Math.max(8, size / 8))'), '音乐封面圆角须封顶12')
+  must(index.includes('frame={{width:grid.w}} multilineTextAlignment="center"'), '结果元信息须居中与封面同轴')
+  // 无障碍/动态字体批：纯图标钮标签、选中 trait、标题层级、进度 value、
+  // 装饰隐藏、等尺寸语义字号、网盘宽屏按场景宽（iPad 窄分屏手机口径）
+  must(index.includes('accessibilityLabel="关闭提示"') && index.includes('accessibilityHeading="h2"') && index.includes("accessibilityAddTraits={props.selected?'isSelected':undefined}") && index.includes('accessibilityValue={String(Math.round(pct))') && index.includes('accessibilityLabel="清除输入"') && index.includes('accessibilityLabel="退出音乐播放"'), '视频模块无障碍：图标钮标签/标题层级/选中标记/进度朗读缺失')
+  must(mv.includes('accessibilityLabel={m.title}') && mv.includes('accessibilityLabel="清除输入"') && mv.includes('accessibilityLabel="播放进度"') && mv.includes('accessibilityLabel={props.isFav ? "取消收藏" : "收藏"}') && mv.includes('accessibilityHidden={true}'), '音乐模块无障碍：底栏/清除/进度/收藏标签或装饰隐藏缺失')
+  must(pv.includes('accessibilityLabel="回到分享根目录"') && pv.includes('accessibilityLabel="仅显示视频"') && pv.includes('label="删除此收藏"') && pv.includes('return deviceWidth() >= 700;') && !pv.includes('Device.isiPad'), '网盘无障碍/分屏：四钮标签缺失或宽屏仍按机型判定')
+  must(!/font=\{(11|12|13|15|16|17|20)\}/.test(index+mv+pv) && index.includes('font="caption"') && mv.includes('font="footnote"') && pv.includes('font="subheadline"'), '等尺寸字号须改语义字号随动态字体缩放（11/12/13/15/16/17/20 不得固定值）')
+  must(index.includes("VP_ACCENT='#7C5CFF'") && mv.includes('ACCENT = "#7C5CFF"') && pv.includes('ACCENT = "#7C5CFF"') && index.includes("light:'#6B7280',dark:'#9CA3AF'") && mv.includes('light: "#6B7280", dark: "#9CA3AF"') && pv.includes('light: "#6B7280", dark: "#9CA3AF"'), '三模块共享色值副本须一致（逻辑 common 块，物理拆文件待编译证据）')
+  must(!index.includes('accessibilityAction=') && !mv.includes('accessibilityAction=') && !pv.includes('accessibilityRotor='), '不得用更新宿主才有的 accessibilityAction/rotor（旧宿主不实现）')
+  must(mv.includes('还没有可用音源') && mv.includes('frame={{ width: 168, height: 44 }}') && mv.includes('font="body" fontWeight="bold" foregroundStyle={PRIMARY}>还没有可用音源'), '无音源卡须与空状态卡同规格')
   // 直播分类全部直接显示：等宽网格多行+计数+选中高亮，不得横滑收敛隐藏
   must(index.includes('function VpGroupChip') && index.includes('chunk(liveGroupItems,liveGroupCols)') && index.includes('count={g.count}') && index.includes('selected={g.name===liveGroup}') && !index.includes('<ScrollView axes="horizontal"'), '直播分类须全部等宽网格多行显示带计数选中高亮，不得横滑滑块')
+  must(index.includes("const [liveStep,setLiveStep]=useState('source')") && index.includes("setLiveStep('group')") && index.includes("setLiveStep('channel')") && index.includes('选择直播源') && index.includes('选择频道分类') && index.includes('换直播源') && index.includes('选分类'), '直播频道子 tab 须选源->选分类->频道列表三段式')
+  must(index.includes("accessibilityLabel={'刷新直播源 '+pl.name}") && index.includes("accessibilityLabel={'删除直播源 '+pl.name}") && index.includes('refreshLivePlaylist(pl,true)') && index.includes('deleteLivePlaylist(pl.id)') && !index.includes('deleteLivePlaylist(liveSel.id)') && !index.includes('importLiveFromLinks([liveSel.source])'), '每份直播源刷新/删除须在频道选源行，源子 tab 不得留单源行')
+  must(!index.includes('<Picker title="播放列表"') && index.includes("setLiveSelId(pl.id);setLiveGroup('')") && index.includes("const [liveGroup,setLiveGroup]=useState('')"), '源子 tab 不得再放播放列表选择器，选源后不得自动选中全部')
   // 分类胶囊手机 2 列宽胶囊全名显示：长名缩字号两行不截断，计数右侧不挤名
-  must(index.includes('deviceWidth()>=1000?4:deviceWidth()>=700?3:2') && index.includes('lineLimit={2}') && index.includes('name.length>16?11:name.length>10?12:14'), '直播分类须手机2列宽胶囊全名显示长名缩字号两行')
+  must(index.includes('liveDw>=1000?4:liveDw>=700?3:2') && index.includes('lineLimit={2}') && index.includes('name.length>16?11:name.length>10?12:14'), '直播分类须手机2列宽胶囊全名显示长名缩字号两行')
   // 诊断日志一行按钮：删时间戳时钟行与日志位置按钮，全部/只看异常/清空同一行
   must(!index.includes('DiagClock') && !index.includes('title={logTip') && !index.includes('showLogPath') && index.includes('<VpChip title="只看异常"') && index.includes('title="清空" buttonStyle="bordered" role="destructive"'), '诊断日志须删时间戳行/日志位置按钮，筛选与清空同一行')
   // 说明页行图标定宽 24 左对齐（music.note 窄图标不定宽文字左移）
@@ -335,19 +371,19 @@ check('统一底部栏：主栏/各模块子栏/音乐同规格 返回/发现/�
   // 发现页集成结果：无结果暂无结果空状态，有结果不显示分类为空
   must(!index.includes('title="分类为空"') && index.includes('title="暂无结果"') && index.includes('(categories.length||!items.length)'), '发现页无结果须暂无结果空状态，有结果不得显示分类为空')
   // 小唱片右上角 × 彻底退出：停播清队列藏唱片
-  must(index.includes('onClose={()=>{setMusicFloat(null);setMusicStopSignal') && index.includes('stopSignal={musicStopSignal}') && mv.includes('props.stopSignal') && mv.includes('player.dispose()') && mv.includes('setQueue([])') && mv.includes('setCurrent(null)') && mv.includes('彻底退出音乐播放'), '小唱片 × 须彻底退出音乐（停播释放清队列藏唱片）')
+  must(index.includes('onClose={()=>{clearMusicFloatTap();setMusicFloat(null);setMusicStopSignal') && index.includes('stopSignal={musicStopSignal}') && mv.includes('props.stopSignal') && mv.includes('player.dispose()') && mv.includes('setQueue([])') && mv.includes('setCurrent(null)') && mv.includes('彻底退出音乐播放'), '小唱片 × 须彻底退出音乐（停播释放清队列藏唱片）')
   // 主/子 tab 左右滑切换：统一手势、边界不循环、详情页不挂
   // 欢迎页手势：下滑最小化、左滑关闭，阈值90方向占优防误触
   must(mv.includes('export function vpWelcomeSwipe') && mv.includes('dy >= 90') && mv.includes('dx <= -90') && mv.includes('onChanged(check)') && index.includes("drawer===''?vpWelcomeSwipe(welcomeSwipeDown,welcomeSwipeLeft):undefined") && index.includes('欢迎页手势：左滑触发'), '欢迎页须下滑最小化、左滑关闭：手势挂根层、onChanged达阈值即发并记诊断')
-  must(index.includes('scriptResumeEpoch++') && index.includes('直接 Script.exit() 关闭脚本') && index.includes('try{Script.exit()}catch(e)') && !index.includes('function welcomeSwipeLeft(){try{pushDiagRef'), '左滑关闭须直接 Script.exit 同步退出，不经 dismiss/定时器/标志条件')
-  must(index.includes('alignment="leading" frame={{width:98}}') && index.includes('frame={{width:16,height:68}}') && index.includes('frame={{width:32,height:32}} contentShape="rect" background={{style:"rgba(255,255,255,0.01)"') && index.includes('<Text font={10} foregroundStyle="systemGray" frame={{width:84}} multilineTextAlignment="center">{label}</Text>') && !index.includes('padding={{trailing:14,bottom:props.bottom}}'), '小唱片像素居中：左16+唱片52中心42，标签定宽84中心42同轴，无横向 padding 参与定位')
-  must(index.includes('epArrange(usable.filter') && index.includes('frame={{width:epG.w,height:40}}'), '集数须自动重排且等宽等高网格')
+  must(index.includes('scriptResumeEpoch++') && index.includes('走统一关闭路径') && index.includes('scriptClosing'), '左滑与 × 须走统一关闭闩，不并发抢先 exit')
+  must(index.includes('alignment="leading" frame={{width:98}}') && index.includes('frame={{width:16,height:68}}') && index.includes('frame={{width:44,height:44}} contentShape="rect" background={{style:"rgba(255,255,255,0.01)"') && index.includes('<Text font={10} foregroundStyle={VP_SECONDARY} frame={{width:84}} multilineTextAlignment="center">{label}</Text>') && !index.includes('padding={{trailing:14,bottom:props.bottom}}'), '小唱片像素居中：左16+唱片52中心42，标签定宽84中心42同轴，无横向 padding 参与定位')
+  must(index.includes('epArrange(usable.filter') && index.includes('frame={{width:epG.w,height:44}}'), '集数须自动重排且等宽等高网格')
   // 视频详情右划逐级返回：选集→选源→结果，详情优先于子 tab 滑动，播放中不触发
-  must(mv.includes('export function vpRightSwipe') && mv.includes('if (dx < 70 || dx < Math.abs(dy) * 1.8) return;') && index.includes('vpRightSwipe(()=>{if(detailSwipeRef.current)detailSwipeRef.current()})') && index.includes('if(!pickPending&&epFocus&&variants.length>1){setEpFocus(false);return}') && index.includes('if(playing)return') && index.includes("stage==='detail'?vpRightSwipe"), '视频详情须右划逐级退回（选集→选源→结果），详情优先于子 tab 滑动、播放中不触发')
-  must(mv.includes('export function vpTabSwipe') && mv.includes('Math.abs(dx) < 70') && mv.includes('next >= values.length') && index.includes('vpTabSwipe(items.map') && !index.includes("vpTabSwipe([''].concat(WELCOME_MODULES") && mv.includes('vpTabSwipe(["back", "discover", "search", "library", "profile"]') && index.includes("stage!=='detail'"), '子 tab（含音乐）须左右滑切换、边界停住、详情页不误切；欢迎页不得滑动进模块')
+  must(mv.includes('export function vpRightSwipe') && mv.includes('if (dx < 70 || dx < Math.abs(dy) * 1.8) return;') && index.includes('vpRightSwipe(()=>{if(detailSwipeRef.current)detailSwipeRef.current()})') && index.includes('if(!pickPending&&epFocus&&variants.length>1){setEpFocus(false);return}') && index.includes('if(playing)return') && index.includes("stage==='detail'&&!playing?vpRightSwipe"), '视频详情须右划逐级退回（选集→选源→结果），详情优先于子 tab 滑动、播放中不触发')
+  must(mv.includes('export function vpTabSwipe') && mv.includes('Math.abs(dx) < 70') && mv.includes('next >= values.length') && index.includes('vpTabSwipe(items.map') && !index.includes("vpTabSwipe([''].concat(WELCOME_MODULES") && mv.includes('vpTabSwipe(["back", "discover", "search", "library", "profile"]'), '子 tab（含音乐）须左右滑切换、边界停住；欢迎页不得滑动进模块')
   // 滑动抑制点按：位移超容差标记抑制窗，行/卡片/胶囊 action 套 vpGuarded，
   // 结果页左右滑松手不得误触进选源，各模块同类一并守卫
-  must(mv.includes('export function vpGuarded') && mv.includes('> 14') && mv.includes('Date.now() + 450') && mv.includes('onChanged(vpMarkSwipe)') && index.includes("action={vpGuarded(()=>void task('detail',()=>open(v)))}") && index.includes('vpGuarded(props.action)') && mv.includes('vpGuarded(props.onPlay)') && read('pikpak_view.tsx').includes('__vpSwipeSuppressUntil') && read('pikpak_view.tsx').includes('vpGuarded(rowTap)'), '滑动须抑制点按：结果卡/追剧/历史/分类/直播行/选集/音乐行/网盘行与胶囊底部栏均套 vpGuarded')
+  must(mv.includes('export function vpGuarded') && mv.includes('> 14') && mv.includes('Date.now() + 450') && mv.includes('onChanged(vpMarkSwipe)') && index.includes("action={vpGuarded(()=>void taskDetail(()=>open(v)))}") && index.includes('vpGuarded(props.action)') && mv.includes('vpGuarded(props.onPlay)') && read('pikpak_view.tsx').includes('__vpSwipeSuppressUntil') && read('pikpak_view.tsx').includes('vpGuarded(rowTap)'), '滑动须抑制点按：结果卡/追剧/历史/分类/直播行/选集/音乐行/网盘行与胶囊底部栏均套 vpGuarded')
 })
 
 check('自绘主导航五模块：欢迎页启动不选中、源库在视频「我的」', () => {
@@ -357,11 +393,11 @@ check('自绘主导航五模块：欢迎页启动不选中、源库在视频「�
   must(!index.includes("title:'源库'") && !index.includes("title:'首页'"), '首页/源库旧 Tab 还在')
   must(index.includes("videoSub==='mine'?libView:browseView") && !index.includes('[browseView,libView]'), '源库须只在视频「我的」子 tab，不得与搜索页重复堆叠')
   const vorder=["value:'search',title:'搜索'","value:'discover',title:'发现'","value:'follow',title:'追剧'","value:'mine',title:'我的'"].map(t=>index.indexOf(t))
-  must(vorder.every((v,i)=>v>0&&(i===0||v>vorder[i-1])) && index.includes("if(v==='home'&&stage!=='detail'){setVideoSub('search');setHomeTab('home')}"), '视频子 tab 须为返回/搜索/发现/追剧/我的，打开视频先进搜索')
+  must(vorder.every((v,i)=>v>0&&(i===0||v>vorder[i-1])) && index.includes("if(v==='home'&&stage!=='detail'){") && index.includes("else{if(videoSub!=='search')setVideoSub('search')"), '视频子 tab 须为返回/搜索/发现/追剧/我的，打开视频先进搜索')
   must(index.includes("const want=(homeTab==='category'||homeTab==='result')?'discover'") && index.includes("else if(v==='search')setHomeTab('home')") && index.includes("if(v==='discover')setHomeTab(items.length?'result':'category')"), '全源/分类/首页结果须归发现，搜索页不得堆结果')
   must(index.includes("((homeTab==='category'||homeTab==='result')&&(categories.length||!items.length))") && index.includes("setHomeTab(toCategory?((data.list??[]).length?'result':'category'):'home')"), '发现须同屏显示分类区与结果区，选源测试结果须落发现')
-  must(index.includes("if(v==='live'){setLiveSub('channel')") && index.includes("if(v==='pikpak')setPikSub('files')") && index.includes("if(v==='settings')setSetSub('general')") && read('music_view.tsx').includes('if (props.active !== false) setPage("discover")'), '点主 tab 进入须显示第一个内容子 tab，不恢复上次子 tab')
-  must(index.includes('livePlaying?null:<Section title={\'直播源（\''), '直播播放时仍显示直播源模块')
+  must(index.includes("if(liveSub!=='channel')setLiveSub('channel')") && index.includes("if(v==='pikpak'&&pikSub!=='files')setPikSub('files')") && index.includes("if(setSub!=='general')setSetSub('general');flushDiagUi()") && read('music_view.tsx').includes('if (props.active !== false) setPage("discover")'), '点主 tab 进入须显示第一个内容子 tab，不恢复上次子 tab')
+  must(index.includes("liveSub!=='source'?null:<Section title={'直播源（'") && !index.includes('livePlaying||liveSub'), '直播播放不得锁子 tab：源/频道/收藏内容须在播放器下方照常切换')
   must(index.includes('parseLivePlaylist') && index.includes("from './share'"), '没有接入直播解析层（已合并进 share.ts）')
   must(index.includes("'VPlayer','livetv'"), '直播频道表没有落在 App 根目录 VPlayer/livetv')
   must(index.includes('isICloudPath(dir)'), '直播落盘没有 iCloud 拦截')
@@ -445,6 +481,9 @@ check('歌单页仿网易云：三按钮展开面板+收藏歌单置顶，音源
   must(!lib.includes('播放全部收藏'), '旧收藏平铺段还在')
   // 歌单行封面+名+首数
   must(lib.includes('<Cover url={cover} size={56} />') && lib.includes('首 · 收藏的歌曲都在这里'), '歌单行缺封面/首数')
+  // 删除歌单在列表层行尾提供（二次确认），详情页不得删自己（导航目的地消失卡死）
+  must(lib.includes('pendingDeletePlaylist') && lib.includes('删除歌单 ${pl.name}') && lib.includes('isFavPlaylist ? null'), '歌单列表层缺行尾删除钮/确认')
+  must(!mv.includes('删除这个歌单'), '详情页仍有删除自己歌单入口（删除卡死）')
   // 音源导入合并一个按钮二选一，播放设置在音源管理上方
   must(prof.includes('>导入音源</Text>') && prof.includes('importOpen') && !prof.includes('粘贴脚本导入') && !prof.includes('importMode'), '音源导入应只保留地址导入、直接展开输入框')
   // 三按钮须是三个独立组件、各自硬编码 action：共用同构组件时宿主保留的
@@ -494,7 +533,7 @@ check('TDZ：drawer/子 tab 状态声明在内容区渲染读取之前', () => {
     const liveSection = idx.indexOf('const liveShownAll=')
     must(decl < liveSection, name + ' 声明在直播内容区之后（TDZ）')
   }
-  must(idx.indexOf("const [liveSub,setLiveSub]=useState('channel')") < idx.indexOf("if(liveSub==='fav')"), 'liveSub 声明晚于 filter 读取')
+  must(idx.indexOf("const [liveSub,setLiveSub]=useState('channel')") < idx.indexOf("const liveNeedShown="), 'liveSub 声明晚于 filter 读取')
 })
 
 
@@ -503,12 +542,17 @@ check('一键还原分阶段进度条：版本页可见、源/音乐源按计数
   for (const label of ['还原准备：源 ','还原视频源 ','还原源链接收藏 ','还原直播 ','还原网盘收藏 ','还原追剧 ','还原音乐收藏 ','还原音乐源 ','还原完成'])
     must(idx.includes(label), '还原进度阶段缺失：' + label)
   must(idx.includes("saveSources(backup.sources,(d,t)=>"), '视频源段未按计数推进')
-  must(idx.includes('importMusicSources(backup.musicSources||[],over,(d:number,t:number)=>'), '音乐源段未按计数推进')
+  must(idx.includes("importMusicSources(backup.musicSources||[],over&&hasField('musicSources'),(d:number,t:number)=>"), '音乐源段未按计数推进')
   must(mus.includes('export async function importMusicSources(list, overwrite, onStep)'), 'importMusicSources 无 onStep 回报')
-  const aboutAt = idx.indexOf('const aboutView=[')
+  const aboutAt = idx.indexOf('const aboutView=')
   const barAt = idx.indexOf('{progressMap.version?<VpProgress', aboutAt)
   must(aboutAt >= 0 && barAt > aboutAt, '版本页无还原进度条（只挂视频页看不见）')
-  must(idx.includes("catch(e){clearTaskProgress('version');throw e}"), '还原失败未清进度')
+  must(idx.includes("catch(e){clearTaskProgress('version');try{"), '还原失败未清进度')
+  must(idx.includes("planRestore(parsed,'merge')")&&idx.includes("已回滚设置与直播数据"), '还原未先校验/失败未回滚')
+  must(idx.includes("planRestore(parsed,'overwrite')")&&idx.includes('备份缺')&&idx.includes('坏/孤儿条目'),'还原确认未列明缺字段清空与坏条目')
+  must(idx.includes("'vpSiteFavs','vpSiteImported','vpFollow','pinnedSrc'"),'还原快照漏源链接/追剧/置顶键，失败回滚不全')
+  must(idx.includes("hasField('searchScope')")&&idx.includes("hasField('http')"),'合并还原缺字段不得重置搜索范围/请求头偏好')
+  must(idx.includes("liveFavSet.has(key)")&&idx.includes("migrateLiveFavs(rawFavs,playlists)"), '直播收藏键未接线')
 })
 
 check('进度按任务隔离：搜索只在视频页一份、还原只在版本页', () => {
@@ -518,7 +562,7 @@ check('进度按任务隔离：搜索只在视频页一份、还原只在版本�
   must(idx.includes('const [progressMap,setProgressMap]'), '进度未按任务分表')
   must(idx.includes("showTaskProgress('search',Math.min(100"), '全源搜索进度未归 search')
   must(idx.includes("showTaskProgress('version',pct)"), '还原进度未归 version')
-  must(idx.includes("collectShareBundle('version')"), '备份打包进度未归 version')
+  must(idx.includes("collectVideoBackup('version')"), '备份打包进度未归 version')
   // 视频页两处进度条（浏览/源库）只读 lib，搜索行只读 search，版本页只读 version。
   must((idx.match(/progressMap\.lib\?<VStack/g) || []).length === 2, '视频页进度条未只读 lib')
   must(idx.includes('const sp=progressMap.search'), '搜索行未只读 search')
@@ -532,6 +576,110 @@ check('键盘唤起底栏不随动：根容器忽略键盘安全区', () => {
   must((idx.match(/ignoresSafeArea=\{\{regions:'keyboard',edges:'bottom'\}\}/g) || []).length >= 3, 'index 根/抽屉/欢迎页未忽略键盘安全区')
   must((mus.match(/ignoresSafeArea=\{\{ regions: "keyboard", edges: "bottom" \}\}/g) || []).length >= 2, '音乐根/底栏未忽略键盘安全区')
 })
+
+check('音乐切歌/切源失败停旧歌：解析先停、失败收尾、暂停信号作废解析', () => {
+  const mv = read('music_view.tsx')
+  const playAt = mv.indexOf('async function playSong')
+  const play = mv.slice(playAt, mv.indexOf('function switchSource', playAt))
+  must(playAt > 0 && play.includes('切歌/切源先停旧歌再解析') && play.includes('oldPlayer.pause()'), '切歌/切源解析前没有先停旧歌')
+  must(play.indexOf('oldPlayer.pause()') < play.indexOf('resolveViaSources'), '停旧歌不在解析之前（解析期旧歌继续出声）')
+  must(play.includes('全部音源失败：明确停声收尾') && play.includes('failedPlayer.pause()') && play.includes('自动跳下一首'), '全部音源失败没有停声收尾/自动下一首')
+  must(play.includes('没有返回可用地址，自动切换下一个音源') && play.includes('自动切换下一个音源…'), '单源失败没有明确状态并自动下一源')
+  must(play.includes('迟到的成功收尾不得') && play.includes('await keepAlive(true);\n        // keepAlive'), 'keepAlive 等待后迟到成功收尾未作废')
+  const pauseAt = mv.indexOf('暂停信号同时作废正在进行的解析')
+  const pause = mv.slice(pauseAt, mv.indexOf('const activeRef', pauseAt))
+  must(pause.includes('暂停信号同时作废正在进行的解析') && pause.includes('playSeqRef.current += 1') && pause.includes('loadingRef.current = false') && pause.includes('setLoading(false)') && pause.includes('解析已取消，点播放重新解析'), '跨模块暂停信号没有作废解析并收尾 loading/状态')
+  must(!pause.includes('if (player && currentRef.current)'), '暂停收尾仍条件化（首曲解析中会卡解析中）')
+  must(mv.includes('playerSongKeyRef') && mv.includes('playerSongKeyRef.current !== songKey(song)'), '计时器仍会把旧歌进度/状态同步到新歌')
+  must(mv.includes('正在解析播放地址，解析完成后再切源') && mv.includes('loadedKeyRef.current === songKey(song) ? playerRef.current?.currentTime'), '解析中切源未明说/切源进度仍可能取旧歌位置')
+  must(mv.includes('systemImage="arrow.triangle.2.circlepath" accessibilityLabel="切换音源" frame={{ width: 44, height: 44 }} action={switchSource}') && mv.includes('systemImage="forward.fill" accessibilityLabel="下一首" frame={{ width: 44, height: 44 }}'), '迷你播放器切源/切歌按钮命中不足 44pt')
+})
+
+check('播放不锁子 tab + 关闭脚本停小窗', () => {
+  const pik = read('pikpak_view.tsx'), mus = read('music_view.tsx'), shr = read('share.ts')
+  must(!index.includes("else if(stage==='detail'){return}"), '视频详情/播放仍拦截子 tab 切换')
+  must(index.includes("if(stage==='detail'&&v!=='discover'){detailSuspendedRef.current=true;setStage('home')"), '切子 tab 须只离开详情内容、保留播放与选集数据')
+  must(index.includes('label="选集"') && index.includes("setStage('detail')"), '切走后须能点选集回选集')
+  must(index.includes("stage==='detail'&&!playing?vpRightSwipe"), '播放中左右滑须切子 tab，非播放详情才右划逐级返回')
+  must(shr.includes('export function registerVpShutdown') && shr.includes('export function runVpShutdown'), '关闭清理注册表缺失')
+  must(index.includes('runVpShutdown()') && index.includes('stopKeeperForExit()') && !index.includes('runVpShutdownAsync'), '关闭须同步清理不等待')
+  must((index.match(/registerVpShutdown\(/g)||[]).length>=2, '主播放器与保活小窗须登记关闭清理')
+  must(mus.includes('registerVpShutdown') && pik.includes('registerVpShutdown'), '音乐与网盘播放器须登记关闭清理')
+  must(index.includes('try{player.stop()}catch(e){}') && mus.includes('player.stop()') && pik.includes('player.stop()'), '关闭清理须 pause+stop+dispose，只 pause 关不掉系统小窗')
+  must(!index.includes('minimizeScript(){runVpShutdown'), '最小化不得停播放')
+  must(!pik.includes('if (!playing && inOriginResult)') && !pik.includes('if (!playing && !(inResult'), '网盘播放不得锁文件/结果子 tab 内容')
+})
+
+check('歌单详情返回移位 + 播放器纯图标排 + 原生小窗', () => {
+  const pik = read('pikpak_view.tsx'), mus = read('music_view.tsx'), shr = read('share.ts')
+  must((mus.match(/navigationBarBackButtonHidden=\{true\}/g) || []).length >= 3, '歌单/榜单详情须隐藏与根层 × 重叠的系统返回钮')
+  must(mus.includes('function PlaylistBackButton()') && mus.includes('accessibilityLabel="返回歌单列表"'), '详情页须有页内返回钮')
+  must(!index.includes('title="上一集"') && !index.includes('title="下一集"') && index.includes('icon="backward.end.fill" label="上一集"') && index.includes('icon="forward.end.fill" label="下一集"') && index.includes('icon="arrow.triangle.2.circlepath" label={swTitle}') && index.includes('icon="list.bullet.rectangle" label="选集"') && index.includes('icon="chevron.down" label="收起"'), '播放器操作排须纯图标防换行')
+  must(!shr.includes('runVpShutdownAsync') && !index.includes('waitPipDidStop') && !pik.includes('waitPipDidStop'), '稳定版关闭不得等待小窗收窗信号')
+  must((index.match(/renderingMode="controller" showsPlaybackControls/g)||[]).length>=2 && index.includes('{videoPlayerView()}') && index.includes('{livePlayerView()}') && pik.includes('renderingMode="controller"'), '视频/直播/网盘内嵌须保留 controller 原生控制条')
+  must(index.includes('allowsPictureInPicturePlayback={pipAllowed} canStartPictureInPictureAutomaticallyFromInline={pipAllowed}') && pik.includes('allowsPictureInPicturePlayback={pipAllowed}'), '须保留原生 PiP 入口与切后台自动进小窗')
+  must(!index.includes('createPipRestoreHandle') && !pik.includes('createPipRestoreHandle') && !index.includes('静默还原') && !pik.includes('静默还原'), '小窗还原路线须撤除')
+  must(!index.includes('pip.enter') && !pik.includes('pip.enter') && !index.includes('小窗播放') && !pik.includes('小窗播放'), '不得有自绘小窗按钮（已否决）')
+    must(index.includes('scriptClosing') && index.includes("drawer==='home'||playing") && index.includes('pikPlaying'), '统一关闭闩 + 播放页常驻不卸载源视图')
+})
+
+check('详情悬挂恢复 + 选集请求不被搜索堵', () => {
+  const brg = read('bridge.ts')
+  must(index.includes('detailSuspendedRef') && index.includes("v==='discover'&&detailSuspendedRef.current"), '切 tab 回发现须恢复详情而非结果页')
+  must(index.includes("stage==='detail'&&v!=='discover'"), '点发现不得退出详情')
+  must(index.includes('stageRef.current') && index.includes('videoSubRef.current'), '详情完成须读当前 stage/videoSub 而非发起时闭包')
+  must(!index.includes('disabled={busy.detail}'), '结果剧名不得因详情加载灰置锁死')
+  must(index.includes('taskDetail(()=>open(v))'), '点新剧须打断旧详情请求')
+  must(index.includes('!busy.detail&&!playing&&!livePlaying)resumeSearch'), '详情加载中不得恢复搜索抢桥')
+  must(brg.includes("operation==='detail'||operation==='play'"), '详情/播放请求须桥优先')
+  must(brg.includes('export function cancelHostJobs') && index.includes("cancelHostJobs('detail')"), '改点须作废排队中的旧详情 job')
+  must(index.includes('DETAIL_GIVEUP=45000') && index.includes('timeoutMs:6000'), '详情预算须覆盖首次调用且 CMS 原生限时回退')
+})
+
+check('跨模块互斥暂停 + 音频中断自动暂停/恢复', () => {
+  const pik = read('pikpak_view.tsx'), mus = read('music_view.tsx'), shr = read('share.ts')
+  must(index.includes("audibleOwnerRef.current='video';videoStartedAtRef.current=Date.now();videoHeardRef.current=false") && index.includes("audibleOwnerRef.current='live';liveStartedAtRef.current=Date.now();liveHeardRef.current=false") && index.includes("pausePikForOther('视频起播，网盘播放已暂停')") && index.includes("pausePikForOther('直播起播，网盘播放已暂停')"), '视频/直播起播没有暂停音乐与网盘')
+  must(index.includes('function pausePikForOther') && index.includes('if(!pikPlayingRef.current)return'), '网盘互斥仍 gate 在出声轮询上（真机网盘缓存播放未互斥）')
+  must(!index.includes('if(pikAudibleRef.current){pikAudibleRef.current=false;setPikPauseSignal'), '暂停网盘不得以 pikAudibleRef 为门槛')
+  must(index.includes('musicAutoResumeRef') && index.includes('function scheduleMusicAutoResume') && index.includes('其他模块已停播，音乐自动继续播放'), '音乐被其他模块暂停后对方停播没有自动继续')
+  must(index.includes('if(musicPlayingRef.current)musicAutoResumeRef.current=true'), '手动暂停的音乐不得记自动续播意图')
+  must(!index.includes('else if(was)scheduleMusicAutoResume()') && index.includes('else scheduleMusicAutoResume()'), '音乐续播暂停判读仍只认出声跃迁沿（只暂停不恢复、关闭才恢复）')
+  must(index.includes('if(musicResumeTimerRef.current)return') && index.includes('scheduleMusicAutoResume();return}'), '音乐续播确认定时器会每报重置或到期放弃意图')
+  must(index.includes('videoAudibleReportAtRef') && index.includes('liveAudibleReportAtRef') && index.includes('pikAudibleReportAtRef'), '出声态残留无上报超时判读（隐藏层定时器冻结挡住音乐续播）')
+  must(!index.includes('AudibleReportAtRef.current>3000)') , '上报陈旧仍判停播（后台/PiP 定时器冻结时音乐续播杀视频）')
+  must(index.includes('videoStale') && index.includes('liveStale') && index.includes('pikStale') && index.includes('musicAutoResumePendingAtRef'), '音乐续播未要求新鲜未出声上报')
+  must(index.includes('音乐自动续播撞上其他模块在播，已让行暂停音乐') && mus.includes('autoResumedRef'), '自动续播的音乐仍会反手暂停其他模块抢控制权')
+  must(index.includes('function otherModuleStarting') && index.includes('videoStartedAtRef') && index.includes('liveStartedAtRef') && index.includes('pikStartedAtRef') && index.includes('videoHeardRef') && index.includes('liveHeardRef') && index.includes('pikHeardRef'), '起播缓冲期假上报仍误判停播（音乐起播瞬间暂停紧接着自动播放）')
+  must(index.includes('if(videoAudibleRef.current||liveAudibleRef.current||pikAudibleRef.current||otherModuleStarting(Date.now()))return'), '对方在播/起播时仍排音乐续播确认定时器')
+  must(index.includes('heardRef.current=true;cancelMusicAutoResume()') && index.includes('pikHeardRef.current=true;cancelMusicAutoResume()'), '对方真正出声没有取消待确认的音乐续播')
+  must(index.includes('}else musicAutoResumePendingAtRef.current=0'), '自动续播标记首报清零（仲裁让行判读永不成立）')
+  must(index.includes('网盘起播，视频/直播已暂停') && index.includes('网盘续播，视频/直播已暂停'), '网盘起播/续播没有暂停视频/直播')
+  must(!index.includes('if(liveCurRef.current)stopLive()'), '音乐手动续播仍 stopLive 杀直播（应只暂停停当前画面）')
+  must(index.includes('videoPlayerViewRef') && index.includes('function videoPlayerView()') && index.includes('livePlayerViewRef') && index.includes('function livePlayerView()') && (index.match(/\{videoPlayerView\(\)\}/g)||[]).length===1 && (index.match(/\{livePlayerView\(\)\}/g)||[]).length===1, '视频/直播播放器视图未各自稳定复用元素（切 tab 拆源视图丢播放）')
+  must(index.indexOf('function videoPlayerView()')>index.indexOf('function App()') && index.indexOf('function videoPlayerView()')<index.indexOf('{videoPlayerView()}') && index.indexOf('function livePlayerView()')<index.indexOf('{livePlayerView()}'), '播放器视图函数声明不在 App 作用域内（选集播放器未唤出）')
+  must(index.includes('const livePlayer=lp.current') && index.includes('livePlayer.setSource') && !index.includes('liveModeRef') && !index.includes('setLivePlaying(false);setLiveCur(null)\nsave()'), '视频/直播仍共用播放器互相关闭（应各自保留暂停画面）')
+  must(index.includes('videoReportedRef') && index.includes('liveReportedRef') && index.includes('pikReportedRef') && index.includes('!reportedRef.current') && index.includes('!pikReportedRef.current'), '续播 onset 仍读仲裁乐观落假的 audibleRef（视频/网盘 ping-pong 抢权没互斥）')
+  must(index.includes('key="vpPlayingSection"') && index.includes('key="vpLivePlayingSection"'), '播放区 Section 无稳定 key（切 tab 身份丢失）')
+  must(index.includes('const jumpTop=()=>{if(playingRef.current||livePlayingRef.current)return;'), '播放中回顶部仍重挂 List 拆播放器视图')
+  must(index.includes('音乐起播，网盘播放已暂停') && pik.includes('其他模块起播，网盘播放已暂停'), '音乐起播没有暂停网盘播放')
+  must(pik.includes('onAudibleState') && index.includes('videoAudibleRef') && index.includes('liveAudibleRef') && index.includes('pikAudibleRef'), '原生续播出声跃迁仲裁缺失')
+  must(index.includes('function arbitrateAudible') && index.includes('audibleOwnerRef'), '手动暂停再续播所有权仲裁缺失（陈旧出声时刻判续播方输、互斥失效）')
+  must(index.includes('now-reportAtRef.current>2500') && index.includes('now-pikAudibleReportAtRef.current>2500') && index.includes("audibleOwnerRef.current=channel") && index.includes("audibleOwnerRef.current='pik'"), '陈旧上报后第一报出声未按续播 onset 改写所有权')
+  must(index.includes('musicAutoResumeSignal') && mus.includes('autoResumeSignal') && mus.includes('doResumeMusic(false)') && mus.includes('doResumeMusic(true)'), '手动/自动续播共用信号（自动标记粘住、手动续播被当自动让行）')
+  must(mus.includes('autoResumedRef.current = !!opts?.auto') && mus.includes('playSong(song, queueRef.current, { auto: true })'), 'playSong 自动标记未按本次起播性质重置')
+  must(index.includes('player.onTimeControlStatusChanged') && index.includes('livePlayer.onTimeControlStatusChanged') && pik.includes('player.onTimeControlStatusChanged'), '原生续播未接官方状态回调即时仲裁')
+  must(index.includes("st==='waitingToPlayAtSpecifiedRate'") && pik.includes('st === "waitingToPlayAtSpecifiedRate"') && !index.includes("st==='waiting'") && !pik.includes('st === "waiting"'), 'waiting 枚举名与官方不一致（缓冲出声判读失效）')
+  must(shr.includes('watchVpAudioInterruptionEnd') && shr.includes('isOtherAudioPlaying'), '中断 ended 轮询兜底缺失')
+  must(mus.includes('watchVpAudioInterruptionEnd') && index.includes('watchVpAudioInterruptionEnd') && pik.includes('watchVpAudioInterruptionEnd'), '三路播放器未接中断轮询兜底')
+  must(mus.includes('cur.indexOf("其他软件占用音频") === 0 ? "正在播放"'), '手动续播后占用提示仍常驻')
+  must(shr.includes('addVpAudioInterruptionListener') && shr.includes('addInterruptionListener') && shr.includes("setCategory('playback', [])"), '音频中断监听/独占会话缺失')
+  must(!mus.includes('["mixWithOthers"]'), '音乐会话仍 mixWithOthers（其他软件混音不发中断）')
+  must(index.includes('其他软件占用音频，视频/直播已暂停') && index.includes('音频占用已退出，视频/直播自动恢复播放'), '视频/直播中断暂停/恢复缺失')
+  must(mus.includes('其他软件占用音频，音乐已暂停') && mus.includes('音频占用已退出，音乐自动恢复播放') && mus.includes('interruptedResumeRef'), '音乐中断暂停/恢复缺失')
+  must(pik.includes('其他软件占用音频，网盘播放已暂停') && pik.includes('音频占用已退出，网盘播放自动恢复'), '网盘中断暂停/恢复缺失')
+  must(mus.includes('interruptedResumeRef.current = false;\n    autoResumedRef.current = false;\n    const song = currentRef.current;'), '手动暂停/续播没有取消中断恢复意图')
+})
+
 
 let failed = 0
 for (const [name, ok, err] of checks) {

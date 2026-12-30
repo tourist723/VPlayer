@@ -542,14 +542,14 @@ export async function resolvePlaylistLink(text, onLog) {
   onLog?.(`音乐导入歌单短链重定向过多 shape=${short.shape} source=${short.source} len=${len}`);
   return null;
 }
-export async function qqPlaylistSongs(id) {
+export async function qqPlaylistSongs(id, countOnly = false) {
   // 详情接口一次返回全部歌曲（实测 total_song_num=66 与 songlist 长度一致）；
   // 大歌单若 cur_song_num < total_song_num，用 song_begin 分页补齐。
   let begin = 0;
   let cd = {};
   const raw = [];
   for (let page = 0; page < 20; page++) {
-    const url = `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=${encodeURIComponent(String(id || ""))}&song_begin=${begin}&song_num=500&format=json&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0`;
+    const url = `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=${encodeURIComponent(String(id || ""))}&song_begin=${begin}&song_num=${countOnly ? 1 : 500}&format=json&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0`;
     const j = await httpJson(url, { headers: { Referer: "https://y.qq.com/" } });
     // 同网易云：接口明确报错要带错误码抛出，不伪装成空歌单（见 wyPlaylistSongs）。
     const code = Number(j?.code);
@@ -562,7 +562,8 @@ export async function qqPlaylistSongs(id) {
     const batch = cd.songlist || [];
     raw.push(...batch);
     const total = Number(cd.total_song_num || cd.songnum) || raw.length;
-    if (!batch.length || raw.length >= total) break;
+    // 只取数量时第一页的 total_song_num 已够，不再分页拉全量歌曲。
+    if (countOnly || !batch.length || raw.length >= total) break;
     begin = raw.length;
   }
   const songs = raw
@@ -1171,18 +1172,21 @@ async function enrichCovers(platform, list, onLog) {
 async function enrichQqCounts(list, onLog) {
   const queue = list.filter((p) => !p.trackCount);
   let i = 0;
+  // 截止后停 worker：此前 Promise.race 返回后后台仍把剩余全量详情拉完，
+  // 与封面图抢带宽且结果不再上屏，纯浪费。
+  let stopped = false;
   async function worker() {
-    while (i < queue.length) {
+    while (!stopped && i < queue.length) {
       const p = queue[i++];
       try {
-        const r = await qqPlaylistSongs(p.id);
+        const r = await qqPlaylistSongs(p.id, true);
         p.trackCount = r.trackCount || r.songs.length;
       } catch (e) {
         onLog?.(`音乐发现 tx 歌单数量回填失败 ${p.name}：${e?.message || e}`);
       }
     }
   }
-  const deadline = new Promise((resolve) => setTimeout(resolve, 8000));
+  const deadline = new Promise((resolve) => setTimeout(() => { stopped = true; resolve(null); }, 8000));
   await Promise.race([
     Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]),
     deadline,

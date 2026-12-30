@@ -1,6 +1,6 @@
 // 直播源解析离线校验：直接跑 share.ts 内的直播解析层（原 live.ts 已合并），不联网。
 // 用法：node tests/check_live.mjs
-import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, sourceCodeExt, textShape, deepTextShape, textSampleFeature, livePlaylistRefs, liveGroups, normLiveGroup, liveChannelKey, livePlaylistEpgUrls, parseEpgXml, isEpgXmlText, epgNowText, isIpv6Url, liveChannelIpv6Only, liveAutoUpdateDue, remapLiveFavs} from '../share.ts'
+import {parseLivePlaylist, parseLiveJson, isLivePlaylistText, sourceCodeExt, textShape, deepTextShape, textSampleFeature, livePlaylistRefs, liveGroups, normLiveGroup, liveChannelKey, liveFavKey, livePlaylistEpgUrls, parseEpgXml, isEpgXmlText, epgNowText, isIpv6Url, liveChannelIpv6Only, liveAutoUpdateDue, remapLiveFavs} from '../share.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -60,7 +60,7 @@ check('isLivePlaylistText：与 JSON/HTML/空文本区分', () => {
   must(isLivePlaylistText(M3U), 'M3U 应识别')
   must(isLivePlaylistText('央视,#genre#\n频道一,https://x.example.com/a.m3u8'), 'TXT 应识别')
   must(!isLivePlaylistText('{"sites":[]}'), 'JSON 不是直播表')
-  must(!isLivePlaylistText(JSON.stringify({sources:[{name:'示例源',body:'#EXTM3U\n#EXTINF:-1,频道\nhttps://cdn.example.com/a.m3u8'}]})), '分享包 JSON 正文带 EXTINF 不得误判直播')
+  must(!isLivePlaylistText(JSON.stringify({sources:[{name:'示例源',body:'#EXTM3U\n#EXTINF:-1,频道\nhttps://cdn.example.com/a.m3u8'}]})), '视频备份 JSON 正文带 EXTINF 不得误判直播')
   must(!isLivePlaylistText('<html><body>x</body></html>'), 'HTML 不是直播表')
   must(!isLivePlaylistText(''), '空文本不是直播表')
   must(!isLivePlaylistText('只有一行,https://x.example.com/a.m3u8'), '单行不误判')
@@ -287,7 +287,7 @@ check('EPG XMLTV：时区/正在播/下一档/按名对齐', () => {
 })
 
 check('IPv6 提示判定 + 每日自动更新判定 + 收藏迁移', () => {
-  must(isIpv6Url('http://[2409:8c00::1]/a.m3u8'), 'IPv6 字面量')
+  must(isIpv6Url('http://[2001:db8::1]/a.m3u8'), 'IPv6 字面量（文档保留前缀夹具）')
   must(!isIpv6Url('https://cdn.example.com/a.m3u8'), '域名不是 IPv6')
   must(liveChannelIpv6Only({lines: [{url: 'http://[::1]/a.m3u8'}]}), '全 IPv6')
   must(!liveChannelIpv6Only({lines: [{url: 'http://[::1]/a.m3u8'}, {url: 'https://x.example.com/a.m3u8'}]}), '有 IPv4 线路不提示')
@@ -302,6 +302,35 @@ check('IPv6 提示判定 + 每日自动更新判定 + 收藏迁移', () => {
     [{id: 'id1', name: '频道一高清', group: '高清'}, {id: 'id2', name: '频道二', group: '央视'}],
     ['央视|频道一', '央视|频道二', '央视|已下架'])
   eq(favs.join(','), '高清|频道一高清,央视|频道二,央视|已下架', '收藏按 tvg-id 迁移、找不到保留')
+})
+
+check('收藏更新重映射按列表隔离：同名频道不串扰、身份变化改写', () => {
+  const oldChs = [{id: 'id1', name: '频道一', group: '央视'}, {id: 'id2', name: '频道二', group: '央视'}]
+  const newChs = [{id: 'id1', name: '频道一高清', group: '高清'}, {id: 'id2', name: '频道二', group: '央视'}]
+  const a = {name: '直播甲', source: 'https://a.example.com/live.m3u', channels: oldChs}
+  const b = {name: '直播乙', source: 'https://b.example.com/live.m3u', channels: oldChs}
+  const favA = liveFavKey(a, oldChs[0])
+  const favB = liveFavKey(b, oldChs[0])
+  // 甲更新改名：只迁甲的收藏，乙的同名频道收藏与未迁移旧键原样保留。
+  const out = remapLiveFavs(oldChs, newChs, [favA, favB, '央视|频道一'], a, a)
+  eq(out[0], liveFavKey(a, newChs[0]), '本列表收藏按 tvg-id 迁到新名')
+  eq(out[1], favB, '其它列表同名收藏不应被迁走')
+  eq(out[2], '央视|频道一', '旧键归属不明，隔离模式下原样保留')
+  // 订阅地址更换（同名更新）身份变化：本列表收藏身份段一并改写，
+  // 频道消失的孤儿收藏也改归新身份，不降级成旧键。
+  const a2 = {name: '直播甲', source: 'https://a2.example.com/live.m3u', channels: newChs}
+  const gone = liveFavKey(a, {name: '已下架', group: '央视'})
+  const out2 = remapLiveFavs(oldChs, newChs, [favA, gone, favB], a, a2)
+  eq(out2[0], liveFavKey(a2, newChs[0]), '地址更换后收藏改归新身份')
+  eq(out2[1], liveFavKey(a2, {name: '已下架', group: '央视'}), '孤儿收藏改归新身份保留')
+  eq(out2[2], favB, '地址更换不影响其它列表收藏')
+  // tvg-id 重复无法判定是哪一个频道：不乱迁，保留原键。
+  const dupNew = [{id: 'id1', name: '频道甲', group: '高清'}, {id: 'id1', name: '频道乙', group: '高清'}]
+  const out3 = remapLiveFavs(oldChs, dupNew, [favA], a, a)
+  eq(out3[0], favA, 'tvg-id 重复时不迁移收藏')
+  // 旧调用方式（不传播放列表）对新键原样保留，不误迁。
+  const out4 = remapLiveFavs(oldChs, newChs, [favA])
+  eq(out4[0], favA, '无列表上下文时新键原样保留')
 })
 
 check('分组归一与排序：同类合并、常用靠前', () => {

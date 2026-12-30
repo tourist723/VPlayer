@@ -653,7 +653,7 @@ out.push({ name: nm || a, url: a })
 return out
 }
 
-// ============ CMS 前端运行器（原 cmsrun.ts，2026-12-26 合并减少文件数/import 层级） ============
+// ============ CMS 前端运行器（原 cmsrun.ts 合并减少文件数/import 层级） ============
 // 错误分两类：
 // - CmsFallbackError：网络层失败（连不上/超时/HTTP 403·429·5xx/非 JSON
 //   挑战页），调用方应回退 Python 通道再试一次；

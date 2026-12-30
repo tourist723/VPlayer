@@ -1,11 +1,12 @@
-// 源库分享包：把全部源打成一份 JSON 文件分享，对方用本脚本导入文件（或该文件的直链）即可还原。
-// 格式：{vplayerShare:1, sources:[CMS 条目], files:[{name,ext,body}]}
-// 导入兼容旧标记 videohubShare（1.0.4 及以前导出的分享包仍可导入）。
+// 视频备份：把全部视频源打成一份 JSON 备份文件，用本脚本「导入源文件」（或该文件的直链）即可还原。
+// 格式：{vplayerVideoBackup:1, vplayerShare:1, sources:[CMS 条目], files:[{name,ext,body}]}
+// 导入兼容旧标记 vplayerShare / videohubShare（旧版导出的视频备份仍可导入）；
+// 导出同时带旧标记 vplayerShare，旧版本也能导入新备份文件。
 // sources 与现有订阅导入同构（expandCmsSources 能展开）；files 保存 py/js/v2 规则正文原样。
 // 同名判定与导入合并同口径（dedupe.ts 的 normName）：去副本后缀/扩展名/空白、小写。
-// 分享包里同名多份时导入端只会留一份（后到的覆盖先到的），打包时先合并，
-// 计数才与源库显示、对方导入结果一致，不再出现「库里与分享计数不一致」。
-function shareNormName(raw) {
+// 备份里同名多份时导入端只会留一份（后到的覆盖先到的），打包时先合并，
+// 计数才与源库显示、导入结果一致，不再出现「库里与备份计数不一致」。
+function backupNormName(raw) {
 let s = String(raw == null ? '' : raw).trim()
 s = s.replace(/\s*[（(]\s*\d+\s*[)）]\s*$/, '')
 s = s.replace(/\s*副本\s*$/, '')
@@ -13,12 +14,12 @@ s = s.replace(/\.(json|py|js|txt|list|m3u)$/i, '')
 s = s.replace(/\s+/g, '')
 return s.toLowerCase()
 }
-// 分享打包以源库清单（_index.json 登记的文件）为准，不扫目录凑数：
+// 视频备份打包以源库清单（_index.json 登记的文件）为准，不扫目录凑数：
 // 同名源重新导入时旧文件会留作孤儿在存档目录里，扫目录会把孤儿也打包，
-// 分享数就比源库显示多（库里与分享计数不一致）。目录里未登记的文件不打包，
+// 备份数就比源库显示多（库里与备份计数不一致）。目录里未登记的文件不打包，
 // 单独报孤儿数。清单读不到（null）才回退目录扫描，调用方须明说。
 // indexEntries: [{file,name}] | null；dirFiles: 目录实际源文件名；builtInFile: 内置源文件名。
-export function planShareFiles(indexEntries, dirFiles, builtInFile) {
+export function planVideoBackupFiles(indexEntries, dirFiles, builtInFile) {
 const isSrc = n => /\.(py|js|json)$/i.test(n) && n !== '_index.json' && n !== builtInFile
 const dir = (dirFiles || []).map(n => String(n || '')).filter(isSrc)
 if (!Array.isArray(indexEntries)) {
@@ -35,7 +36,7 @@ entries.push({ file, name: String((e && e.name) || '') })
 const orphans = dir.filter(n => !seen.has(n))
 return { fromIndex: true, entries, orphans }
 }
-export function buildShareBundle(items, exportedAt) {
+export function buildVideoBackup(items, exportedAt) {
 const rawSources = []
 const rawFiles = []
 for (const it of items || []) {
@@ -62,35 +63,35 @@ const entries = [
 ...rawFiles.map(f => ({ kind: 'file', name: f.name, value: f })),
 ]
 const lastAt = new Map()
-entries.forEach((e, i) => { const k = shareNormName(e.name); if (k) lastAt.set(k, i) })
+entries.forEach((e, i) => { const k = backupNormName(e.name); if (k) lastAt.set(k, i) })
 const sources = []
 const files = []
 let merged = 0
 entries.forEach((e, i) => {
-const k = shareNormName(e.name)
+const k = backupNormName(e.name)
 if (k && lastAt.get(k) !== i) { merged++; return }
 if (e.kind === 'cms') sources.push(e.value); else files.push(e.value)
 })
-return { vplayerShare: 1, exportedAt: exportedAt || '', count: sources.length + files.length, merged, sources, files }
+return { vplayerVideoBackup: 1, vplayerShare: 1, exportedAt: exportedAt || '', count: sources.length + files.length, merged, sources, files }
 }
-export function isShareBundle(parsed) {
+export function isVideoBackup(parsed) {
 return !!(parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
-(Number(parsed.vplayerShare) >= 1 || Number(parsed.videohubShare) >= 1) && (Array.isArray(parsed.sources) || Array.isArray(parsed.files)))
+(Number(parsed.vplayerVideoBackup) >= 1 || Number(parsed.vplayerShare) >= 1 || Number(parsed.videohubShare) >= 1) && (Array.isArray(parsed.sources) || Array.isArray(parsed.files)))
 }
-// 分享包 → 待写入条目 [{name,body,ext}]；CMS 条目保持 {sources:[条目]} 单源形态，
+// 视频备份 → 待写入条目 [{name,body,ext}]；CMS 条目保持 {sources:[条目]} 单源形态，
 // 与订阅展开落盘一致；files 原样。认不出返回 null。
-export function shareBundleEntries(parsed) {
-if (!isShareBundle(parsed)) return null
+export function videoBackupEntries(parsed) {
+if (!isVideoBackup(parsed)) return null
 const out = []
 for (const s of parsed.sources || []) {
 if (!s || typeof s !== 'object' || !s.url) continue
-out.push({ name: String(s.name || '分享源'), body: JSON.stringify({ sources: [s] }, null, 2), ext: 'json' })
+out.push({ name: String(s.name || '视频源'), body: JSON.stringify({ sources: [s] }, null, 2), ext: 'json' })
 }
 for (const f of parsed.files || []) {
 if (!f || typeof f.body !== 'string' || !f.body.trim()) continue
 const ext = ['py', 'js', 'json'].includes(String(f.ext || '').toLowerCase())
 ? String(f.ext).toLowerCase() : 'json'
-out.push({ name: String(f.name || '分享源'), body: f.body, ext })
+out.push({ name: String(f.name || '视频源'), body: f.body, ext })
 }
 return out
 }
@@ -103,24 +104,91 @@ const bkHeaders=h=>{const out={};if(h&&typeof h==='object')for(const k of Object
 const bkLive=list=>{const out=[];for(const p of Array.isArray(list)?list:[]){if(!p||!Array.isArray(p.channels))continue;const channels=[];for(const ch of p.channels){if(!ch||!Array.isArray(ch.lines))continue;const lines=ch.lines.filter(l=>l&&/^https?:\/\//i.test(String(l.url||''))).map(l=>{const hd=bkHeaders(l.headers);return Object.keys(hd).length?{url:bkStr(l.url,2000),headers:hd}:{url:bkStr(l.url,2000)}});if(lines.length)channels.push({id:bkStr(ch.id,200),name:bkStr(ch.name,200),group:bkStr(ch.group,100),logo:bkStr(ch.logo,1000),lines})}if(channels.length||bkStr(p.source,2000))out.push({name:bkStr(p.name,200)||'直播源',source:bkStr(p.source,2000),epgUrl:bkStr(p.epgUrl,2000),channels})}return out}
 // 音乐源备份：导入音源的地址 + 脚本正文（粘贴导入的只有正文），还原时逐个重导入验证。
 const bkMusicSources=list=>{const seen=new Set(),out=[];for(const m of Array.isArray(list)?list:[]){if(!m)continue;const url=bkStr(m.url,2000).trim();const code=typeof m.code==='string'?m.code:'';if(!url&&!code.trim())continue;const key=url||('code:'+bkStr(m.name,200));if(seen.has(key))continue;seen.add(key);out.push({name:bkStr(m.name,200),version:bkStr(m.version,50),author:bkStr(m.author,200),url,enabled:m.enabled!==false,code})}return out}
-const bkPikFavs=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||(f.type!=='share'&&f.type!=='video')||!f.shareId)continue;const key=f.type+':'+f.shareId+'/'+(f.type==='video'?String(f.fileId||''):String(f.parentId||''));if(seen.has(key))continue;seen.add(key);out.push({key,type:f.type,title:bkStr(f.title||f.name,300),addedAt:Number(f.addedAt)||0,shareId:bkStr(f.shareId,128),parentId:bkStr(f.parentId,128),passCode:bkStr(f.passCode,32),url:bkStr(f.url,500),fileId:bkStr(f.fileId,128),name:bkStr(f.name,300),size:Number(f.size)||0,thumb:bkStr(f.thumb,2000),duration:Number(f.duration)||0,mime:bkStr(f.mime,128)})}return out}
+const bkPikFavs=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||(f.type!=='share'&&f.type!=='video')||!f.shareId||(f.type==='video'&&!f.fileId))continue;const key=f.type+':'+f.shareId+'/'+(f.type==='video'?String(f.fileId||''):String(f.parentId||''));if(seen.has(key))continue;seen.add(key);out.push({key,type:f.type,title:bkStr(f.title||f.name,300),addedAt:Number(f.addedAt)||0,shareId:bkStr(f.shareId,128),parentId:bkStr(f.parentId,128),passCode:bkStr(f.passCode,32),url:bkStr(f.url,500),fileId:bkStr(f.fileId,128),name:bkStr(f.name,300),size:Number(f.size)||0,thumb:bkStr(f.thumb,2000),duration:Number(f.duration)||0,mime:bkStr(f.mime,128)})}return out}
 // —— 全模块数据扩展（此前只备源/清单/直播/网盘收藏/音乐源，追剧、观看与
 // 搜索历史、置顶、音乐收藏/歌单/历史、偏好设置都没进备份，还原即丢）——
 const bkStrList=(list,cap)=>[...new Set((Array.isArray(list)?list:[]).map(x=>bkStr(x,300).trim()).filter(Boolean))].slice(0,cap||500)
+// 直播收藏键单独清洗：新键含 playlist 身份且分组/频道名经百分号编码，
+// 中文一字变 9 字符，按 bkLive 的分组 100/频道名 200 上限最长约 2750，
+// 不能走 bkStrList 的 300 截断（截断即键损坏、还原对不上）。
+// 写入备份前先按备份内的播放列表把旧键（分组|频道名）迁移成带身份的新键，
+// 旧备份经 parseBackup 进来也走同一条路；孤儿旧键原样保留不丢。
+const bkLiveFavs=(list,playlists)=>[...new Set(migrateLiveFavs(list,playlists).favs.map(x=>bkStr(x,3000).trim()).filter(Boolean))].slice(0,500)
 const bkFollow=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||!f.vodId)continue;const key=bkStr(f.sourceFile,300)+'|'+bkStr(f.vodId,200);if(seen.has(key))continue;seen.add(key);out.push({vodId:bkStr(f.vodId,200),title:bkStr(f.title,300),sourceName:bkStr(f.sourceName,200),sourceFile:bkStr(f.sourceFile,300),pic:bkStr(f.pic,1000),addedAt:Number(f.addedAt)||0,epIndex:Number(f.epIndex)||0,epName:bkStr(f.epName,200),flag:bkStr(f.flag,500),lineIndex:Number(f.lineIndex)||0,seconds:Number(f.seconds)||0,updatedAt:Number(f.updatedAt)||0})}return out}
 const bkWatch=list=>{const seen=new Set(),out=[];for(const h of Array.isArray(list)?list:[]){if(!h||!h.vodId)continue;const key=bkStr(h.sourceFile,300)+'|'+bkStr(h.vodId,200);if(seen.has(key))continue;seen.add(key);out.push({vodId:bkStr(h.vodId,200),title:bkStr(h.title,300),sourceName:bkStr(h.sourceName,200),sourceFile:bkStr(h.sourceFile,300),epIndex:Number(h.epIndex)||0,epName:bkStr(h.epName,200),seconds:Number(h.seconds)||0,updatedAt:Number(h.updatedAt)||0})}return out.slice(0,100)}
 // 歌曲只留可重解析的标识字段（平台+id+元信息），播放直链类字段不进备份。
 const bkSong=s=>{if(!s||!s.id||!s.source)return null;const types=(Array.isArray(s.types)?s.types:[]).filter(t=>t&&t.type).map(t=>({type:bkStr(t.type,20),hash:bkStr(t.hash,200),size:bkStr(t.size,50)}));return {source:bkStr(s.source,20),id:bkStr(s.id,200),songmid:bkStr(s.songmid,200),strMediaMid:bkStr(s.strMediaMid,200),albumMid:bkStr(s.albumMid,200),hash:bkStr(s.hash,200),copyrightId:bkStr(s.copyrightId,200),name:bkStr(s.name,300),singer:bkStr(s.singer,300),albumName:bkStr(s.albumName,300),albumId:bkStr(s.albumId,200),img:bkStr(s.img,1000),intervalSec:Number(s.intervalSec)||0,interval:bkStr(s.interval,50),types}}
 const bkSongs=list=>{const seen=new Set(),out=[];for(const raw of Array.isArray(list)?list:[]){const s=bkSong(raw);if(!s)continue;const key=s.source+':'+s.id;if(seen.has(key))continue;seen.add(key);out.push(s)}return out}
 const bkMusicData=m=>{const d=m&&typeof m==='object'?m:{};const playlists=[];for(const p of Array.isArray(d.playlists)?d.playlists:[]){if(!p||!p.name)continue;playlists.push({id:bkStr(p.id,100)||('pl'+String(playlists.length)),name:bkStr(p.name,200),createdAt:Number(p.createdAt)||0,songs:bkSongs(p.songs)})}return {favorites:bkSongs(d.favorites),history:bkSongs(d.history).slice(0,100),playlists,searchHistory:bkStrList(d.searchHistory,50),quality:['128k','320k','flac'].includes(d.quality)?d.quality:'320k',playMode:['sequence','random','single'].includes(d.playMode)?d.playMode:'sequence'}}
+// 当前备份格式版本。高于此版本的备份来自更新的 VPlayer，字段语义
+// 可能已变，拒绝还原而不是半懂不懂地写坏数据（界面提示先升级）。
+export const BACKUP_VERSION=2
 export function buildBackup(data,exportedAt,appVersion){
 const d=data||{}
-const files=(Array.isArray(d.sources)?d.sources:[]).filter(f=>f&&f.name&&typeof f.body==='string'&&f.body.trim()).map(f=>({name:bkStr(f.name,300),ext:['py','js','json'].includes(String(f.ext||'').toLowerCase())?String(f.ext).toLowerCase():'json',body:f.body}))
-return {vplayerBackup:2,exportedAt:exportedAt||'',appVersion:appVersion||'',sources:files,siteFavs:bkSiteList(d.siteFavs),siteImported:bkSiteList(d.siteImported),livePlaylists:bkLive(d.livePlaylists),liveFavs:bkStrList(d.liveFavs),pikpakFavs:bkPikFavs(d.pikpakFavs),musicSources:bkMusicSources(d.musicSources),follow:bkFollow(d.follow),watchHistory:bkWatch(d.watchHistory),searchHistory:bkStrList(d.searchHistory,50),pinnedSources:bkStrList(d.pinnedSources),deletedSources:bkStrList(d.deletedSources),demoGone:d.demoGone===true,searchScope:d.searchScope==='all'?'all':'quality',http:{ua:bkStr(d.http&&d.http.ua,500),referer:bkStr(d.http&&d.http.referer,500)},musicData:bkMusicData(d.musicData)}
+// 源条目带原文件名 file 与内容指纹 fp：追剧/历史/置顶/删除标记存的
+// 是文件名，还原到另一台设备时文件名会变，靠 file→fp/源名重映射
+// （见 remapBackupSourceRefs），否则还原后追剧全报「源已删除」。
+const files=(Array.isArray(d.sources)?d.sources:[]).filter(f=>f&&f.name&&typeof f.body==='string'&&f.body.trim()).map(f=>({name:bkStr(f.name,300),file:bkStr(f.file,300),fp:fingerprint(f.body),ext:['py','js','json'].includes(String(f.ext||'').toLowerCase())?String(f.ext).toLowerCase():'json',body:f.body}))
+const ver=Math.min(BACKUP_VERSION,Math.max(1,Math.floor(Number(d.vplayerBackup)||BACKUP_VERSION)))
+// 直播收藏迁移以清洗后的播放列表为准：身份按 source/名称算（bkLive 不存
+// 本机 id），清洗前后的截断口径一致，导出→还原→再导出的收藏键才稳定。
+const livePlaylists=bkLive(d.livePlaylists)
+return {vplayerBackup:ver,exportedAt:exportedAt||'',appVersion:appVersion||'',sources:files,siteFavs:bkSiteList(d.siteFavs),siteImported:bkSiteList(d.siteImported),livePlaylists,liveFavs:bkLiveFavs(d.liveFavs,livePlaylists),pikpakFavs:bkPikFavs(d.pikpakFavs),musicSources:bkMusicSources(d.musicSources),follow:bkFollow(d.follow),watchHistory:bkWatch(d.watchHistory),searchHistory:bkStrList(d.searchHistory,50),pinnedSources:bkStrList(d.pinnedSources),deletedSources:bkStrList(d.deletedSources),demoGone:d.demoGone===true,searchScope:d.searchScope==='all'?'all':'quality',http:{ua:bkStr(d.http&&d.http.ua,500),referer:bkStr(d.http&&d.http.referer,500)},musicData:bkMusicData(d.musicData)}
+}
+// 单模块备份：与一键备份同格式，只保留该模块字段并标 scope；
+// 还原时缺字段不碰（合并/覆盖都只作用于备份里有的字段）。
+export function buildModuleBackup(full,scope){
+const fields={music:['musicSources','musicData'],live:['livePlaylists','liveFavs'],pikpak:['pikpakFavs'],settings:['searchScope','http','demoGone']}[scope]||[]
+const out={vplayerBackup:full.vplayerBackup,exportedAt:full.exportedAt,appVersion:full.appVersion,scope}
+for(const f of fields)out[f]=full[f]
+return out
 }
 export function parseBackup(parsed){
 if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||!(Number(parsed.vplayerBackup)>=1))return null
+if(Number(parsed.vplayerBackup)>BACKUP_VERSION)return null
 return buildBackup(parsed,bkStr(parsed.exportedAt,50),bkStr(parsed.appVersion,20))
+}
+// 还原后把备份里的源文件名引用重映射到本机实际文件：
+// 判据从强到弱——同名文件仍在且源名对得上 → 内容指纹相同 →
+// 源名唯一匹配（追剧/历史自带 sourceName，置顶/删除标记靠备份
+// 源条目的 file→name）。对不上的保留原值（追剧打开时仍有
+// 「源已删除」提示，不静默指向别的源）。current 条目可带 fp。
+export function remapBackupSourceRefs(backup,current){
+const cur=(Array.isArray(current)?current:[]).filter(x=>x&&x.file)
+const byFile=new Map(cur.map(x=>[String(x.file),x]))
+const byName=new Map(),byFp=new Map()
+for(const x of cur){
+const nk=normName(String(x.name||''))
+if(nk)byName.set(nk,byName.has(nk)?null:x)
+if(x.fp)byFp.set(String(x.fp),byFp.has(String(x.fp))?null:x)
+}
+const bakByFile=new Map()
+for(const f of (backup&&backup.sources)||[])if(f&&f.file)bakByFile.set(String(f.file),f)
+let remapped=0,unmapped=0
+const resolve=(oldFile,sourceName)=>{
+const old=String(oldFile||'')
+if(!old)return old
+const bak=bakByFile.get(old)
+const hit=byFile.get(old)
+if(hit&&(!bak||normName(String(hit.name||''))===normName(String(bak.name||''))||(bak.fp&&hit.fp&&String(hit.fp)===String(bak.fp))))return old
+if(bak&&bak.fp){const x=byFp.get(String(bak.fp));if(x){remapped++;return String(x.file)}}
+const name=String(sourceName||(bak&&bak.name)||'')
+if(name){const x=byName.get(normName(name));if(x){remapped++;return String(x.file)}}
+unmapped++
+return old
+}
+const remapRows=list=>{
+const seen=new Set(),out=[]
+for(const r of Array.isArray(list)?list:[]){
+const next={...r,sourceFile:resolve(r&&r.sourceFile,r&&r.sourceName)}
+const key=next.sourceFile+'|'+String(next.vodId||'')
+if(seen.has(key))continue
+seen.add(key);out.push(next)
+}
+return out
+}
+const remapFiles=list=>[...new Set((Array.isArray(list)?list:[]).map(f=>resolve(f,'')))]
+return {follow:remapRows(backup&&backup.follow),watchHistory:remapRows(backup&&backup.watchHistory),pinnedSources:remapFiles(backup&&backup.pinnedSources),deletedSources:remapFiles(backup&&backup.deletedSources),remapped,unmapped}
 }
 export function backupCounts(b){const md=b&&b.musicData?b.musicData:{favorites:[],playlists:[]};return b?{sources:b.sources.length,siteFavs:b.siteFavs.length,siteImported:b.siteImported.length,live:b.livePlaylists.length,liveChannels:b.livePlaylists.reduce((n,p)=>n+p.channels.length,0),pikpakFavs:b.pikpakFavs.length,musicSources:(b.musicSources||[]).length,follow:(b.follow||[]).length,watchHistory:(b.watchHistory||[]).length,musicFavs:(md.favorites||[]).length,musicPlaylists:(md.playlists||[]).length}:{sources:0,siteFavs:0,siteImported:0,live:0,liveChannels:0,pikpakFavs:0,musicSources:0,follow:0,watchHistory:0,musicFavs:0,musicPlaylists:0}}
 export function mergeSiteList(cur,inc){const seen=new Set((cur||[]).map(f=>f.site));const fresh=(inc||[]).filter(f=>!seen.has(f.site));return {list:[...(cur||[]),...fresh],added:fresh.length}}
@@ -129,6 +197,222 @@ export function mergePikpakFavs(cur,inc){const seen=new Set((cur||[]).map(f=>f.k
 // 通用合并：按 key 去重补新增（现有优先，备份同键不覆盖现有进度）。
 export function mergeByKey(cur,inc,keyOf){const seen=new Set((cur||[]).map(keyOf));const fresh=(inc||[]).filter(x=>!seen.has(keyOf(x)));return {list:[...(cur||[]),...fresh],added:fresh.length}}
 export function mergeMusicData(cur,inc){const c=bkMusicData(cur),n=bkMusicData(inc);const fav=mergeByKey(c.favorites,n.favorites,s=>s.source+':'+s.id);const his=mergeByKey(c.history,n.history,s=>s.source+':'+s.id);const pls=c.playlists.slice();let plAdded=0;for(const p of n.playlists){const at=pls.findIndex(x=>x.name===p.name);if(at>=0){const merged=mergeByKey(pls[at].songs,p.songs,s=>s.source+':'+s.id);pls[at]={...pls[at],songs:merged.list}}else{pls.push(p);plAdded++}}return {data:{favorites:fav.list,history:his.list.slice(0,100),playlists:pls,searchHistory:bkStrList([...c.searchHistory,...n.searchHistory],50),quality:c.quality,playMode:c.playMode},added:fav.added+plAdded}}
+
+// ===== 还原事务计划（纯层，先校验全量再提交、失败可回滚）=====
+// 现有还原是逐段直写：覆盖模式先删现有源，再依次写源/收藏/直播/网盘/
+// 追剧/音乐，中途失败就停在半还原状态，且没有一份「已写了什么、怎么
+// 退回去」的清单。parseBackup 又会把坏字段静默清洗成空值——例如
+// livePlaylists 写坏成对象时会被当成空列表，覆盖还原即静默清空直播。
+// 本层只做纯计算、不碰 Storage/文件：
+//   1. validateRestoreBackup 对原始备份全量校验，结构错误（版本、字段
+//      类型）是 error，单条坏条目/孤儿引用是 warning 并逐条列出；
+//   2. planRestore 校验不过就不给 backup/steps（调用方无从提交），
+//      校验过才给清洗后的 backup、提交步骤与逆序回滚清单；
+//   3. 调用方提交前用 snapshotRestoreState 抓当前状态快照（覆盖模式
+//      必须在删任何现有数据之前抓），每完成一步记下 step id，失败时
+//      用 rollbackRestorePlan 拿到只含已完成步骤的逆序回滚清单执行。
+// 步骤顺序与现有还原阶段一致；直播播放列表与收藏同一步（同文件落盘，
+// 分开写会出现列表已换、收藏还是旧键的中间态）。
+const RESTORE_STEPS = [
+{ id: 'sources', label: '视频源', fields: ['sources'], kind: 'files' },
+{ id: 'siteFavs', label: '源链接收藏/清单', fields: ['siteFavs', 'siteImported'], kind: 'value' },
+{ id: 'live', label: '直播播放列表与收藏', fields: ['livePlaylists', 'liveFavs'], kind: 'value' },
+{ id: 'pikpakFavs', label: '网盘收藏', fields: ['pikpakFavs'], kind: 'value' },
+{ id: 'follow', label: '追剧/观看与搜索历史', fields: ['follow', 'watchHistory', 'searchHistory'], kind: 'value' },
+{ id: 'prefs', label: '置顶/删除标记与偏好', fields: ['pinnedSources', 'deletedSources', 'demoGone', 'searchScope', 'http'], kind: 'value' },
+{ id: 'musicData', label: '音乐收藏/歌单/历史', fields: ['musicData'], kind: 'value' },
+{ id: 'musicSources', label: '音乐源', fields: ['musicSources'], kind: 'files' },
+]
+const RESTORE_ARRAY_FIELDS = ['sources', 'siteFavs', 'siteImported', 'livePlaylists', 'liveFavs',
+'pikpakFavs', 'musicSources', 'follow', 'watchHistory', 'searchHistory', 'pinnedSources', 'deletedSources']
+function restoreClone(value) {
+if (value === undefined) return undefined
+try { return JSON.parse(JSON.stringify(value)) } catch (e) { return value }
+}
+// 全量校验原始备份（parseBackup 清洗之前）：error 表示语义不可靠、
+// 不得提交；warning 表示该条会被清洗丢弃或成为孤儿，提交前应明说。
+export function validateRestoreBackup(parsed) {
+const errors = []
+const warnings = []
+const err = (field, index, reason) => errors.push({ field, index, reason })
+const warn = (field, index, reason) => warnings.push({ field, index, reason })
+if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+err('', -1, '不是备份对象')
+return { ok: false, version: 0, errors, warnings }
+}
+const version = Number(parsed.vplayerBackup)
+if (!(version >= 1)) err('vplayerBackup', -1, '缺少备份版本标记')
+else if (version > BACKUP_VERSION) err('vplayerBackup', -1, '备份来自更新版本，先升级再还原')
+for (const field of RESTORE_ARRAY_FIELDS) {
+if (field in parsed && !Array.isArray(parsed[field])) {
+err(field, -1, '字段类型不对（应为数组），按空列表还原会静默清空现有数据')
+}
+}
+for (const field of ['http', 'musicData']) {
+if (field in parsed && (!parsed[field] || typeof parsed[field] !== 'object' || Array.isArray(parsed[field]))) {
+err(field, -1, '字段类型不对（应为对象）')
+}
+}
+if ('demoGone' in parsed && typeof parsed.demoGone !== 'boolean') warn('demoGone', -1, '类型不对，还原时按未删除处理')
+if ('searchScope' in parsed && parsed.searchScope !== 'all' && parsed.searchScope !== 'quality') {
+warn('searchScope', -1, '取值不对，还原时按默认范围处理')
+}
+const rows = field => Array.isArray(parsed[field]) ? parsed[field] : []
+const sourceNames = new Set()
+rows('sources').forEach((s, i) => {
+if (!s || typeof s !== 'object' || !String(s.name || '').trim() || typeof s.body !== 'string' || !s.body.trim()) {
+warn('sources', i, '源条目缺名称或正文，还原时会跳过')
+return
+}
+if (s.ext && !['py', 'js', 'json'].includes(String(s.ext).toLowerCase())) warn('sources', i, '源扩展名不对，还原时按 json 处理')
+const nk = normName(String(s.name))
+if (nk && sourceNames.has(nk)) warn('sources', i, '与备份内另一源同名，还原时后到覆盖先到')
+if (nk) sourceNames.add(nk)
+})
+// 直播：播放列表身份重复会被合并更新；收藏键认不出/对不上任何
+// 播放列表的是孤儿（合并还原时可能对上本机已有列表，只警告不拦截）。
+const liveIds = new Set()
+const liveChannelKeys = new Set()
+rows('livePlaylists').forEach((p, i) => {
+if (!p || typeof p !== 'object' || !Array.isArray(p.channels)) {
+warn('livePlaylists', i, '播放列表缺频道表，还原时会跳过')
+return
+}
+const identity = livePlaylistIdentity(p)
+if (identity && liveIds.has(identity)) warn('livePlaylists', i, '与备份内另一播放列表身份相同（同订阅地址或同名），还原时合并更新')
+if (identity) liveIds.add(identity)
+p.channels.forEach((ch, j) => {
+if (!ch || typeof ch !== 'object' || !Array.isArray(ch.lines) ||
+!ch.lines.some(l => l && /^https?:\/\//i.test(String(l.url || '')))) {
+warn('livePlaylists', i, '频道 ' + String(j) + ' 无可用线路，还原时会跳过该频道')
+return
+}
+liveChannelKeys.add(liveChannelKey(ch))
+})
+})
+rows('liveFavs').forEach((k, i) => {
+const parsedKey = typeof k === 'string' ? parseLiveFavKey(k.trim()) : null
+if (!parsedKey || !parsedKey.name) {
+warn('liveFavs', i, '收藏键认不出，原样保留但不会命中任何频道')
+} else if (parsedKey.version === 2 && !liveIds.has(parsedKey.playlist)) {
+warn('liveFavs', i, '收藏所属播放列表不在备份内，合并还原时靠本机同身份列表对上')
+} else if (parsedKey.version === 1 && !liveChannelKeys.has(k.trim())) {
+warn('liveFavs', i, '旧收藏键在备份内无对应频道，保留为孤儿不迁移')
+}
+})
+rows('musicSources').forEach((m, i) => {
+if (!m || typeof m !== 'object' || (!String(m.url || '').trim() && !String(m.code || '').trim())) {
+warn('musicSources', i, '音乐源缺地址与正文，还原时会跳过')
+}
+})
+rows('pikpakFavs').forEach((f, i) => {
+if (!f || typeof f !== 'object' || (f.type !== 'share' && f.type !== 'video') || !f.shareId || (f.type === 'video' && !f.fileId)) {
+warn('pikpakFavs', i, '网盘收藏条目不完整，还原时会跳过')
+}
+})
+for (const field of ['follow', 'watchHistory']) {
+rows(field).forEach((r, i) => {
+if (!r || typeof r !== 'object' || !r.vodId) warn(field, i, '条目缺 vodId，还原时会跳过')
+})
+}
+for (const field of ['siteFavs', 'siteImported']) {
+rows(field).forEach((f, i) => {
+if (!f || typeof f !== 'object' || !/^https?:\/\//i.test(String(f.site || '').trim())) {
+warn(field, i, '源链接条目无可用站点地址，还原时会跳过')
+}
+})
+}
+for (const field of ['searchHistory', 'pinnedSources', 'deletedSources']) {
+rows(field).forEach((v, i) => {
+if (typeof v !== 'string' || !v.trim()) warn(field, i, '条目不是非空字符串，还原时会跳过')
+})
+}
+return { ok: errors.length === 0, version: version >= 1 ? version : 0, errors, warnings }
+}
+// 还原计划：mode 必须显式给 merge/overwrite（事务语义不同，不猜）。
+// 校验有 error 时 backup 为 null、steps 为空——先校验全量再提交，
+// 不存在「写了一半才发现备份坏了」。覆盖模式下备份里缺失的字段
+// （旧版备份没有新字段）会清空现有数据，逐字段列进 missingFields
+// 并警告，调用方确认前必须让用户看见；合并模式缺失字段直接跳过。
+export function planRestore(parsed, mode) {
+const validation = validateRestoreBackup(parsed)
+const errors = validation.errors.slice()
+const warnings = validation.warnings.slice()
+if (mode !== 'merge' && mode !== 'overwrite') {
+errors.push({ field: 'mode', index: -1, reason: '还原模式必须是 merge 或 overwrite' })
+}
+if (errors.length) {
+return { ok: false, mode: mode || '', version: validation.version, errors, warnings, backup: null, counts: null, steps: [], rollback: [] }
+}
+const backup = parseBackup(parsed)
+if (!backup) {
+errors.push({ field: '', index: -1, reason: '备份清洗失败' })
+return { ok: false, mode, version: validation.version, errors, warnings, backup: null, counts: null, steps: [], rollback: [] }
+}
+const over = mode === 'overwrite'
+const steps = RESTORE_STEPS.map(spec => {
+const missingFields = spec.fields.filter(f => !(f in parsed))
+const presentFields = spec.fields.filter(f => f in parsed)
+const count = presentFields.reduce((n, f) => n + (Array.isArray(backup[f]) ? backup[f].length : 1), 0)
+if (over) {
+for (const f of missingFields) warnings.push({ field: f, index: -1, reason: '备份里没有此字段，覆盖还原会清空现有数据' })
+}
+return {
+id: spec.id, label: spec.label, fields: spec.fields.slice(), kind: spec.kind,
+// 合并模式且备份里整段缺失：跳过不写；覆盖模式永远 replace（含清空）。
+action: !over && !presentFields.length ? 'skip' : over ? 'replace' : 'merge',
+count, destructive: over, snapshotRequired: true, missingFields,
+}
+})
+// 回滚清单与提交逆序；files 类步骤（源/音乐源）快照必须含文件正文，
+// 只记文件名退不回被覆盖/删除的文件，清单里明说 needsFileBodies。
+const rollback = steps.filter(s => s.action !== 'skip').slice().reverse().map(s => ({
+id: s.id, label: s.label, fields: s.fields.slice(), kind: s.kind,
+action: 'restore-snapshot', needsFileBodies: s.kind === 'files',
+}))
+return { ok: true, mode, version: validation.version, errors, warnings, backup, counts: backupCounts(backup), steps, rollback }
+}
+// 提交前快照：current 按备份字段名给当前值（源/音乐源给文件清单与
+// 正文、直播给播放列表与收藏、其余给 Storage 现值），深拷贝防提交
+// 过程改动污染快照。缺失字段逐个列出，回滚时知道哪些退不回去。
+export function snapshotRestoreState(current) {
+const cur = current && typeof current === 'object' ? current : {}
+const fields = {}
+const capturedFields = []
+const missingFields = []
+for (const spec of RESTORE_STEPS) {
+for (const f of spec.fields) {
+if (f in cur && cur[f] !== undefined) {
+fields[f] = restoreClone(cur[f])
+capturedFields.push(f)
+} else {
+missingFields.push(f)
+}
+}
+}
+return { fields, capturedFields, missingFields }
+}
+// 失败回滚清单：只回滚已完成的步骤（未提交的不用退），逆序执行；
+// 带上快照值供调用方直接写回。snapshotComplete 为 false 表示快照
+// 缺字段、退不全，调用方必须明说而不是假装已回滚。
+export function rollbackRestorePlan(plan, completedIds, snapshot) {
+if (!plan || !plan.ok) return { complete: false, steps: [], skipped: [], unknown: [] }
+const completed = new Set(Array.isArray(completedIds) ? completedIds.map(String) : [])
+const known = new Set(plan.steps.map(s => s.id))
+const unknown = [...completed].filter(id => !known.has(id))
+const snapFields = snapshot && snapshot.fields && typeof snapshot.fields === 'object' ? snapshot.fields : {}
+const steps = plan.rollback.filter(s => completed.has(s.id)).map(s => {
+const values = {}
+let snapshotComplete = true
+for (const f of s.fields) {
+if (f in snapFields) values[f] = restoreClone(snapFields[f])
+else snapshotComplete = false
+}
+return { ...s, values, snapshotComplete }
+})
+const skipped = plan.steps.filter(s => s.action !== 'skip' && !completed.has(s.id)).map(s => s.id)
+return { complete: unknown.length === 0 && steps.every(s => s.snapshotComplete), steps, skipped, unknown }
+}
 
 // ===== 合并自 labels.ts（减少根目录文件数，编译二分）=====
 // 选集区标签规范化（纯函数，供 index.tsx 使用，tests/check_labels.mjs 直接跑）。
@@ -202,8 +486,8 @@ return t
 export function epLabels(names:string[]):string[]{
 const raw=names.map((name,i)=>epLabel(name,i))
 if(names.length<=8)return raw
-const uniq=raw.filter((x,i,list)=>list.indexOf(x)===i)
-if(uniq.length<Math.ceil(raw.length*0.7)){
+const uniq=new Set(raw) // Set 判重：长剧此前 indexOf 为 O(N²)
+if(uniq.size<Math.ceil(raw.length*0.7)){
 return names.map((_,i)=>'第'+String(i+1)+'集')
 }
 return raw
@@ -303,7 +587,7 @@ return { from, to, kind: has(newPresent, to) ? 'drop-old' : 'move' }
 
 // MIGRATION-OLD-PATH-END
 
-// ---- 原 dedupe.ts 纯层（2026-12-26 编译结构回归合并，注释保留）----
+// ---- 原 dedupe.ts 纯层（合并，注释保留）----
 // 判定规则（从强到弱）：
 //   1. 内容指纹相同 → 一定是同一份源，跳过（或覆盖，内容相同没有区别）。
 //   2. 名称归一后相同、内容不同 → 同一个源的新版本，覆盖原文件而不是新增一条。
@@ -634,7 +918,7 @@ adopt.push({file:n,name:stem})
 return {adopt,prune}
 }
 
-// ---- 原 extract.ts 纯层（2026-12-26 编译结构回归合并，注释保留）----
+// ---- 原 extract.ts 纯层（合并，注释保留）----
 // 认的形态（与 runtime.py / cms.ts 的落盘口径对齐）：
 //   cms    —— {sources:[{type:'cms',url}]} 或扁平 {url/api/searchurl/detailurl}
 //   v2     —— website_v2 规则（siteURL / searchUrl / detailUrl 等模板）
@@ -760,7 +1044,7 @@ if (hit) return hit
 return fromCode(text)
 }
 
-// ============ 直播源解析纯层（原 live.ts，2026-12-26 合并减少文件数） ============
+// ============ 直播源解析纯层（原 live.ts 合并减少文件数） ============
 // ============ 直播源解析纯层 ============
 // 只做纯文本 / 纯 JSON 解析，不发网络请求，离线可测。
 // 识别三种常见形态：
@@ -776,9 +1060,221 @@ const DEFAULT_GROUP = '未分组'
 function cleanName(s) {
 return String(s == null ? '' : s).replace(/\s+/g, ' ').trim()
 }
-/** 频道唯一键：分组 + 名称（收藏与合并都用它）。 */
+/**
+ * 频道在单份播放列表内的唯一键：分组 + 名称（同列表内合并同名频道用）。
+ * 它不含播放列表身份，不能再单独当收藏键：两份列表都有「央视|频道一」
+ * 时收藏会跨列表串扰——一处点星另一处也亮、取消一处另一处也掉、
+ * 收藏页两份都出现，某份列表更新时 remap 还可能迁走另一份的收藏。
+ * 收藏一律用 liveFavKey（带 playlist 身份）；旧的「分组|名称」键
+ * 只作迁移输入（migrateLiveFavs），不再新写。
+ */
 export function liveChannelKey(ch) {
 return String(ch?.group || DEFAULT_GROUP) + '|' + String(ch?.name || '')
+}
+// 收藏键分段编码：分组/频道名可能含 | 与 :，不编码会让
+// 「分组 a|b + 频道 c」与「分组 a + 频道 b|c」撞成同一个键。
+function liveFavEnc(s) {
+const text = String(s == null ? '' : s)
+try { return encodeURIComponent(text) } catch (e) {
+// 含孤立代理字符时 encodeURIComponent 会抛，退回只编码分隔符本身。
+return text.replace(/[%|:]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+}
+}
+function liveFavDec(s) {
+try { return decodeURIComponent(String(s || '')) } catch (e) { return String(s || '') }
+}
+// 第二路哈希（FNV-1a）与 fingerprint（djb2+长度）拼用：身份只存哈希，
+// 两路都撞的概率可忽略；不把订阅地址原文塞进每个收藏键——地址可能
+// 带令牌参数，重复进收藏列表只会扩大暴露面且撑长键。
+function liveHash2(s) {
+let h = 2166136261
+for (let i = 0; i < s.length; i++) {
+h ^= s.charCodeAt(i)
+h = Math.imul(h, 16777619) >>> 0
+}
+return h.toString(36)
+}
+function liveIdentityHash(tag, value) {
+return tag + fingerprint(value) + '.' + liveHash2(value)
+}
+/**
+ * 播放列表的可移植身份（收藏键与备份共用）：
+ * 有订阅地址按地址算（改名不影响收藏），无地址（文件导入）按名称算，
+ * 都没有才退回本机 id。不能首选 id：备份 bkLive 不保存 id、还原会
+ * 重新生成，按 id 写的收藏键跨备份必然对不上；而地址/名称正是导入
+ * 与合并判定「同一份列表」的口径（同地址或同名即更新原列表），
+ * 身份与之对齐。同地址不同名、同名无地址的两份列表本就会被导入/
+ * 合并当成一份，收藏共享与该口径一致，不另造区分。
+ * 截断上限与 bkLive 一致（地址 2000、名称 200），保证导出→还原
+ * 前后算出的身份相同。
+ */
+// 身份哈希按对象引用缓存：收藏过滤/行 key 每渲染对上万频道逐个调用，
+// 地址最长 2000 字两路哈希是纯重复劳动。签名校验防对象原地改名/改址后
+// 读到旧身份；更新频道表生成新对象时 WeakMap 自然失效。
+const liveIdentityCache = new WeakMap()
+export function livePlaylistIdentity(playlist) {
+const p = playlist && typeof playlist === 'object' ? playlist : {}
+const source = String(p.source || '').trim().slice(0, 2000)
+const name = String(p.name || '').trim().slice(0, 200)
+const id = String(p.id || '').trim().slice(0, 200)
+const sig = source + '\n' + name + '\n' + id
+const hit = liveIdentityCache.get(p)
+if (hit && hit.sig === sig) return hit.identity
+let identity = ''
+if (source) identity = liveIdentityHash('s', source)
+else if (name) identity = liveIdentityHash('n', name)
+else if (id) identity = liveIdentityHash('i', id)
+liveIdentityCache.set(p, { sig, identity })
+return identity
+}
+/**
+ * 带 playlist 身份的直播收藏键：lf2:<身份>:<分组>:<频道名>（后两段编码）。
+ * 分组/频道名截断与 bkLive 一致（100/200），备份往返后仍能对上频道。
+ * 拿不到播放列表身份时退回旧键——调用方应传齐播放列表，退回只为
+ * 不丢收藏，串扰风险仍在，迁移时也无法归属。
+ */
+export function liveFavKey(playlist, channel) {
+const identity = livePlaylistIdentity(playlist)
+if (!identity) return liveChannelKey(channel)
+const group = String(channel?.group || DEFAULT_GROUP).slice(0, 100)
+const name = String(channel?.name || '').slice(0, 200)
+return 'lf2:' + identity + ':' + liveFavEnc(group) + ':' + liveFavEnc(name)
+}
+/**
+ * 解析收藏键：新键 {version:2, playlist:身份, group, name}；
+ * 旧键「分组|频道名」{version:1, playlist:'', group, name}
+ * （旧格式分组本身含 | 时无法无歧义拆分，按第一个 | 切，迁移时
+ * 以整键与频道表精确匹配为准，不靠拆分结果）；认不出返回 null。
+ */
+export function parseLiveFavKey(key) {
+const k = String(key == null ? '' : key)
+if (k.startsWith('lf2:')) {
+const parts = k.split(':')
+if (parts.length !== 4 || !parts[1]) return null
+return { version: 2, playlist: parts[1], group: liveFavDec(parts[2]), name: liveFavDec(parts[3]) }
+}
+const at = k.indexOf('|')
+if (at < 0) return null
+return { version: 1, playlist: '', group: k.slice(0, at), name: k.slice(at + 1) }
+}
+/**
+ * 某频道在某播放列表里是否已收藏。旧键命中也算收藏（迁移前的存量
+ * 状态不能突然变未收藏），但旧键会同时命中所有同名频道——调用方
+ * 应在加载/还原后先跑 migrateLiveFavs 把旧键归属到具体列表，
+ * 之后旧键只剩孤儿，串扰窗口随之关闭。
+ */
+export function isLiveFav(favs, playlist, channel) {
+const list = Array.isArray(favs) ? favs : []
+return list.includes(liveFavKey(playlist, channel)) || list.includes(liveChannelKey(channel))
+}
+/**
+ * 旧收藏键迁移到带身份的新键（纯函数，加载/还原/导出备份时跑）：
+ * - 已是新键：原样保留（所属列表不在当前集合也保留，孤儿新键
+ *   不会串扰到别的列表，列表回来还能对上）；
+ * - 旧键只在一份列表命中：迁到该列表；
+ * - 旧键在多份列表命中（同名频道）：展开成每份列表各一个新键。
+ *   旧语义下这些频道本来就全部显示已收藏，展开保住可见状态，
+ *   之后可逐份取消；只归一份会让其余列表的星标无故消失；
+ * - 旧键无处命中：孤儿，原样保留（频道随更新回来时再迁移，
+ *   与 remapLiveFavs 保留原键同一口径），计入 orphans 供提示；
+ * - 认不出的键原样保留不丢，计入 invalid。
+ * 返回 {favs, migrated, expanded, ambiguous, orphans, invalid}：
+ * migrated 是被迁移的旧键数，expanded 是生成的新键数。
+ */
+export function migrateLiveFavs(favs, playlists) {
+const lists = (Array.isArray(playlists) ? playlists : [])
+.filter(p => p && Array.isArray(p.channels) && livePlaylistIdentity(p))
+// 旧频道键 -> 含该频道的播放列表（按身份去重，同身份多份只算一份）。
+const byChannel = new Map()
+for (const p of lists) {
+const identity = livePlaylistIdentity(p)
+const seenInList = new Set()
+for (const ch of p.channels) {
+const ck = liveChannelKey(ch)
+if (seenInList.has(ck)) continue
+seenInList.add(ck)
+if (!byChannel.has(ck)) byChannel.set(ck, [])
+const hits = byChannel.get(ck)
+if (!hits.some(x => livePlaylistIdentity(x) === identity)) hits.push(p)
+}
+}
+const out = []
+const outSet = new Set()
+const push = k => { if (k && !outSet.has(k)) { outSet.add(k); out.push(k) } }
+const seenInput = new Set()
+let migrated = 0
+let expanded = 0
+let ambiguous = 0
+let orphans = 0
+let invalid = 0
+for (const raw of Array.isArray(favs) ? favs : []) {
+const key = String(raw == null ? '' : raw).trim()
+if (!key || seenInput.has(key)) continue
+seenInput.add(key)
+const parsed = parseLiveFavKey(key)
+if (!parsed) { invalid++; push(key); continue }
+if (parsed.version === 2) { push(key); continue }
+const hits = byChannel.get(key) || []
+if (!hits.length) { orphans++; push(key); continue }
+if (hits.length > 1) ambiguous++
+for (const p of hits) {
+const ch = p.channels.find(c => liveChannelKey(c) === key)
+const before = out.length
+push(liveFavKey(p, ch))
+if (out.length > before) expanded++
+}
+migrated++
+}
+return { favs: out, migrated, expanded, ambiguous, orphans, invalid }
+}
+/**
+ * 收藏合并（还原合并/导入时用）：先把两边旧键按合并后的播放列表
+ * 集合迁移再并集，避免同一收藏以旧键+新键两份并存、取消时清不干净。
+ * added 是相对当前收藏（迁移后）真正新增的键数。
+ */
+export function mergeLiveFavs(cur, inc, playlists) {
+const curMigrated = migrateLiveFavs(cur, playlists)
+const merged = migrateLiveFavs([...(Array.isArray(cur) ? cur : []), ...(Array.isArray(inc) ? inc : [])], playlists)
+const curSet = new Set(curMigrated.favs)
+return {
+list: merged.favs,
+added: merged.favs.filter(k => !curSet.has(k)).length,
+migrated: merged.migrated, ambiguous: merged.ambiguous, orphans: merged.orphans,
+}
+}
+/**
+ * 点星切换（纯函数）：先按全部播放列表迁移旧键（保住其它列表的
+ * 可见收藏），再只切换目标列表的新键，绝不因取消一份列表的收藏
+ * 连带取消另一份同名频道。playlists 应含目标列表在内的全部列表；
+ * 迁移后仍残留的同名旧键（孤儿）视为已收藏，取消时一并清掉，
+ * 但先给其它含该频道的列表补上新键保住它们的收藏。
+ */
+export function toggleLiveFav(favs, playlists, playlist, channel) {
+// 快路径：收藏全是新键时无需全表迁移扫描（上万频道点星此前遍历全部列表建表）。
+// 有任一旧键才走完整迁移，语义不变。
+const rawFavs = Array.isArray(favs) ? favs : []
+const hasLegacyKey = rawFavs.some(k => { const v = parseLiveFavKey(String(k == null ? '' : k).trim()); return v && v.version === 1 })
+const migrated = hasLegacyKey ? migrateLiveFavs(favs, playlists).favs
+: [...new Set(rawFavs.map(k => String(k == null ? '' : k).trim()).filter(Boolean))]
+const scoped = liveFavKey(playlist, channel)
+const legacy = liveChannelKey(channel)
+const hasScoped = migrated.includes(scoped)
+const hasLegacy = migrated.includes(legacy)
+if (!hasScoped && !hasLegacy) return [...migrated, scoped]
+const out = migrated.filter(k => k !== scoped && k !== legacy)
+if (hasLegacy) {
+const targetIdentity = livePlaylistIdentity(playlist)
+for (const p of Array.isArray(playlists) ? playlists : []) {
+if (!p || !Array.isArray(p.channels)) continue
+if (livePlaylistIdentity(p) === targetIdentity) continue
+const ch = p.channels.find(c => liveChannelKey(c) === legacy)
+if (ch) {
+const key = liveFavKey(p, ch)
+if (!out.includes(key)) out.push(key)
+}
+}
+}
+return out
 }
 /** 地址是不是 IPv6 字面量（http://[::1]/…）：当前网络不支持 IPv6 时播不了，界面要提示。 */
 export function isIpv6Url(u) {
@@ -805,26 +1301,70 @@ if (lastTryAt && t - Number(lastTryAt) < 3600000) return false
 return true
 }
 /**
- * 更新后收藏保全：收藏键是「分组|频道名」，源改分组/改名会让收藏变孤儿。
- * 先保留仍存在的键；消失的键按旧频道 tvg-id 在新表里找同 id 频道，
- * 找到就把收藏键迁到新分组|新名；实在找不到也保留原键（源下次更新回来还能对上）。
+ * 更新后收藏保全：源改分组/改名会让收藏变孤儿。先保留仍存在的键；
+ * 消失的键按旧频道 tvg-id 在新表里找同 id 频道，找到就把收藏键
+ * 迁到新分组/新名；实在找不到也保留（源下次更新回来还能对上）。
+ * tvg-id 在新旧表任一侧重复时不迁移——同 id 多频道无法判定是哪一
+ * 个，乱迁会把收藏串到别的频道，宁可保留原键。
+ *
+ * 传 oldPlaylist（更新前的列表）即按列表隔离：只动属于该列表的新键，
+ * 其它列表的同名频道收藏与未迁移的旧键一律原样保留（旧键归属不明，
+ * 应先 migrateLiveFavs，不能在某份列表更新时顺手迁走）。
+ * newPlaylist 是更新后的列表（订阅地址可能已换、身份随之变化），
+ * 本列表收藏键的身份段一并改写；不传则视为身份不变。
+ * 不传 oldPlaylist 时保持旧行为（全量旧键迁移），兼容既有调用方，
+ * 但新键在该模式下无法归属、原样保留——新调用方应传播放列表。
  */
-export function remapLiveFavs(oldChannels, newChannels, favs) {
+export function remapLiveFavs(oldChannels, newChannels, favs, oldPlaylist, newPlaylist) {
 const news = newChannels || []
-const newKeys = {}
+const newByKey = {}
 const byId = {}
-for (const ch of news) { newKeys[liveChannelKey(ch)] = true; if (ch.id) byId[ch.id] = ch }
-const oldByKey = {}
-for (const ch of oldChannels || []) oldByKey[liveChannelKey(ch)] = ch
-const out = []
-for (const k of favs || []) {
-let key = String(k)
-if (!newKeys[key]) {
-const old = oldByKey[key]
-const hit = old && old.id ? byId[old.id] : null
-if (hit) key = liveChannelKey(hit)
+const idCount = {}
+for (const ch of news) {
+newByKey[liveChannelKey(ch)] = ch
+if (ch.id) { idCount[ch.id] = (idCount[ch.id] || 0) + 1; byId[ch.id] = ch }
 }
-if (!out.includes(key)) out.push(key)
+const oldByKey = {}
+const oldKeyCount = {}
+for (const ch of oldChannels || []) {
+const ck = liveChannelKey(ch)
+oldKeyCount[ck] = (oldKeyCount[ck] || 0) + 1
+oldByKey[ck] = ch
+}
+// 旧频道键在新表里的去向：仍在 -> 该频道；消失但 tvg-id 唯一命中
+// -> 改名后的频道；否则 null（保留原收藏）。
+const resolveChannel = channelKey => {
+if (newByKey[channelKey]) return newByKey[channelKey]
+const old = oldKeyCount[channelKey] === 1 ? oldByKey[channelKey] : null
+if (old && old.id && idCount[old.id] === 1) return byId[old.id]
+return null
+}
+const scoped = !!oldPlaylist
+const fromIdentity = scoped ? livePlaylistIdentity(oldPlaylist) : ''
+const toPlaylist = newPlaylist || oldPlaylist
+const out = []
+const outSet = new Set()
+const push = k => { if (k && !outSet.has(k)) { outSet.add(k); out.push(k) } }
+for (const raw of favs || []) {
+const key = String(raw)
+const parsed = parseLiveFavKey(key)
+if (scoped) {
+if (!parsed || parsed.version !== 2 || parsed.playlist !== fromIdentity) {
+push(key)
+continue
+}
+const hit = resolveChannel(parsed.group + '|' + parsed.name)
+// 频道消失也把身份段改到新列表：孤儿收藏仍归属本列表，
+// 频道随下次更新回来时能对上，也不会串到旧身份的其它列表。
+// 新列表拿不到身份时保留原键，绝不降级成会串扰的旧键。
+if (!livePlaylistIdentity(toPlaylist)) { push(key); continue }
+push(hit ? liveFavKey(toPlaylist, hit)
+: liveFavKey(toPlaylist, { group: parsed.group, name: parsed.name }))
+continue
+}
+if (parsed && parsed.version === 2) { push(key); continue }
+const hit = newByKey[key] ? null : resolveChannel(key)
+push(hit ? liveChannelKey(hit) : key)
 }
 return out
 }
@@ -862,7 +1402,7 @@ return ''
 export function isLivePlaylistText(text) {
 const t = String(text == null ? '' : text)
 if (!t.trim()) return false
-  // JSON 一律不是直播文本：分享包/订阅 JSON 的源正文里常带 #EXTINF 等字符串，
+  // JSON 一律不是直播文本：视频备份/订阅 JSON 的源正文里常带 #EXTINF 等字符串，
   // 按文本嗅探会把备份源文件误判成直播表、导入 0 个源。JSON 频道表走 parseLiveJson。
 const head = t.trimStart()
 if (head.startsWith('{') || head.startsWith('[') || head.startsWith('<')) return false
@@ -1261,17 +1801,25 @@ return deepShapeInner(String(text == null? '': text), 0)
 export function textShape(text) {
 return deepTextShape(text).shape
 }
+// 属性正则按 key 缓存：上万频道逐行新建 3 个 RegExp 是解析期纯浪费，
+// key 种类有限（tvg-id/logo/group-title 等），Map 不会膨胀。
+const attrReCache = new Map()
 function attrOf(extinf, key) {
-const re = new RegExp(key + '\\s*=\\s*"([^"]*)"', 'i')
+let res = attrReCache.get(key)
+if (!res) {
+res = [
+new RegExp(key + '\\s*=\\s*"([^"]*)"', 'i'),
+new RegExp(key + "\\s*=\\s*'([^']*)'", 'i'),
+// 无引号属性（group-title=央视）：取到空白/逗号为止，不少聚合源这样写。
+new RegExp(key + '\\s*=\\s*([^\\s,]+)', 'i'),
+]
+attrReCache.set(key, res)
+}
+for (const re of res) {
 const m = re.exec(extinf)
 if (m) return m[1].trim()
-const re2 = new RegExp(key + "\\s*=\\s*'([^']*)'", 'i')
-const m2 = re2.exec(extinf)
-if (m2) return m2[1].trim()
-// 无引号属性（group-title=央视）：取到空白/逗号为止，不少聚合源这样写。
-const re3 = new RegExp(key + '\\s*=\\s*([^\\s,]+)', 'i')
-const m3 = re3.exec(extinf)
-return m3 ? m3[1].trim() : ''
+}
+return ''
 }
 /** M3U 文件头里的节目单地址：#EXTM3U x-tvg-url="…"（可逗号分隔多份）/ url-tvg。 */
 export function livePlaylistEpgUrls(text) {
@@ -1647,7 +2195,32 @@ return ''
  * 分组名归一：聚合源分组五花八门（央视高清/CCTV/📺卫视/HD频道…），
  * 显示与筛选前先归一成整洁的一组，频道原始 group 不动（收藏键稳定）。
  */
+// 英文分组映射表提为模块常量：此前每频道调用都重建 40 键对象。
+const EN_GROUP = {
+general: '综合', undefined: '未分类', uncategorized: '未分类', other: '其他',
+news: '新闻', movies: '电影', movie: '电影', film: '电影', films: '电影',
+kids: '少儿', children: '少儿', family: '家庭', sports: '体育', sport: '体育',
+entertainment: '娱乐', music: '音乐', series: '剧集', drama: '剧集',
+documentary: '纪录', comedy: '喜剧', animation: '动漫', cartoon: '动漫',
+legislative: '政务', religion: '宗教', religious: '宗教', shop: '购物', shopping: '购物',
+business: '财经', finance: '财经', lifestyle: '生活', outdoor: '户外', outdoors: '户外',
+culture: '文化', travel: '旅游', weather: '天气', science: '科教', education: '教育',
+relax: '休闲', public: '公共', interactive: '互动', cooking: '美食', food: '美食',
+auto: '汽车', health: '健康', history: '历史', nature: '自然', politics: '政治',
+classic: '经典', classics: '经典', international: '国际', local: '地方', regional: '地方',
+}
+// 分组归一结果缓存：分组种类有限，上万频道绝大部分是重复归一。
+const normGroupCache = new Map()
 export function normLiveGroup(g) {
+const cacheKey = String(g || '')
+const cached = normGroupCache.get(cacheKey)
+if (cached !== undefined) return cached
+const out = normLiveGroupInner(g)
+if (normGroupCache.size >= 512) normGroupCache.clear()
+normGroupCache.set(cacheKey, out)
+return out
+}
+function normLiveGroupInner(g) {
 let t = cleanName(String(g || '').split(';')[0])
 t = t.replace(/^[\s#*\-_=|]+/, '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim()
 t = t.replace(/[（(].*?[）)]/g, '').replace(/\s+/g, '')
@@ -1667,19 +2240,6 @@ if (/^(综合|未分组)$/.test(t)) return t === '综合' ? '综合' : '未分�
 // 英文聚合源分组映射中文：全英文名在窄胶囊里截断后
 // 只剩首字母、毫无区分度，映射后短名一眼可辨；未收录的保留原名全显。
 const en = t.toLowerCase().replace(/[^a-z]/g, '')
-const EN_GROUP = {
-general: '综合', undefined: '未分类', uncategorized: '未分类', other: '其他',
-news: '新闻', movies: '电影', movie: '电影', film: '电影', films: '电影',
-kids: '少儿', children: '少儿', family: '家庭', sports: '体育', sport: '体育',
-entertainment: '娱乐', music: '音乐', series: '剧集', drama: '剧集',
-documentary: '纪录', comedy: '喜剧', animation: '动漫', cartoon: '动漫',
-legislative: '政务', religion: '宗教', religious: '宗教', shop: '购物', shopping: '购物',
-business: '财经', finance: '财经', lifestyle: '生活', outdoor: '户外', outdoors: '户外',
-culture: '文化', travel: '旅游', weather: '天气', science: '科教', education: '教育',
-relax: '休闲', public: '公共', interactive: '互动', cooking: '美食', food: '美食',
-auto: '汽车', health: '健康', history: '历史', nature: '自然', politics: '政治',
-classic: '经典', classics: '经典', international: '国际', local: '地方', regional: '地方',
-}
 if (EN_GROUP[en]) return EN_GROUP[en]
 return t
 }
@@ -1703,7 +2263,7 @@ return b.count - a.count
 return out
 }
 
-// ============ 后台保活（原 keepalive.ts，2026-12-26 合并减少文件数防编译失败） ============
+// ============ 后台保活（原 keepalive.ts 合并减少文件数防编译失败） ============
 // 背景：全源搜索要跑几分钟，用户切后台/熄屏后 iOS 会挂起脚本，搜索就断了。
 // 两条保活路：
 //   audio —— 宿主的 BackgroundKeeper（借后台音频资源）。TF/PRO 账户可用且完全无感；
@@ -1816,7 +2376,230 @@ return null
 }
 }
 
-// ============ 小窗保活循环视频素材（原 keepalive_asset.ts，2026-12-26 合并减少文件数） ============
+// ============ 公共层：导航性能与模块边界（纯函数，无状态仓） ============
+// 模块边界约定（不拆物理文件，靠逻辑分区 + 本注释守界）：
+//   · 公共层（本文件）：只放纯函数/常量与跨模块数据形态，不读 Storage、
+//     不碰播放器、不构造 UI、不持有模块状态；新公共能力先在这里落纯函数 + 离线测试。
+//   · 导航仓（index）：drawer/子 tab/stage 只决定「构造哪个模块的视图」，
+//     不承载搜索/播放/直播/网盘的业务状态；隐藏模块不构造视图树（轻常驻）。
+//   · 播放仓（index 视频播放 + music_view 音乐播放 + pikpak 本地播放）：
+//     各自持有播放器与队列，跨模块只经信号（暂停/续播/停止）通信，不直读对方状态。
+//   · 搜索仓（index 结果/进度、music_view 搜索结果）：结果与进度只在本仓更新，
+//     进度按 owner 分仓显示，不串显到其它模块页面。
+//   · 直播仓（index 直播状态）：频道表/收藏/分组/翻页独立，隐藏时不做频道过滤。
+//   · 网盘仓（pikpak_view + 模块级缓存队列）：队列在模块级常驻跑，界面只订阅
+//     节流后的任务快照；切子 tab 不丢队列，离开抽屉不打断下载。
+//   · 诊断仓（index diagLog/diagAll）：关键日志只在设置页可见时上屏，
+//     其它模块期间先缓冲，进设置页再合并显示，避免日志刷屏拖住当前列表。
+//   · 组合根（index）：只做导航编排与跨模块事务（备份/还原、播放互斥信号），
+//     可读各模块纯层做数据清洗，不直读模块内部状态、不绕过模块界面层写其文件。
+//   · 界面公共件（VpBottomBar/滑动手势）暂居 music_view 并由 index 复用：
+//     share.ts 是纯层不构造 UI；网盘不反向依赖音乐界面，点按抑制经全局窗共享。
+//     物理拆分新文件须等编译二分证据，不为边界洁癖新增根文件。
+// 脚本关闭清理注册表：各播放仓只登记自己的停播/释放动作，组合根关闭时
+// 统一同步执行。controller 模式 PiP 不随页面 dismiss 自动停，播放器又分散在
+// 视频/直播、音乐、网盘与保活小窗里；只靠组件卸载清理，Script.exit 会绕过，
+// 小窗便在脚本关闭后继续播。注册表只存回调，不持有播放器或模块状态。
+const vpShutdownHandlers = new Set<() => void>()
+export function registerVpShutdown(handler: () => void): () => void {
+vpShutdownHandlers.add(handler)
+return () => { vpShutdownHandlers.delete(handler) }
+}
+export function runVpShutdown(): number {
+const handlers = Array.from(vpShutdownHandlers)
+vpShutdownHandlers.clear()
+for (const handler of handlers) {
+try { handler() } catch (e) {}
+}
+return handlers.length
+}
+// 音频中断（其他软件/来电占用播放器）：官方 SharedAudioSession 只给
+// began/ended 类型，不暴露 shouldResume 选项。调用方须自己记「中断前
+// 是否在播」，ended 时只恢复那些；用户手动暂停/关闭后清掉恢复意图，
+// 不得在占用退出时擅自播起来。主媒体会话不用 mixWithOthers：带混音
+// 时其他软件只会与本脚本混音、不发中断，自动暂停/恢复无从触发。
+// 保活静音视频仍可临时设 mixWithOthers 不抢焦点，主媒体起播/恢复时
+// 调 activateVpAudioSession 切回独占 playback 类别。
+export type VpAudioInterruption = 'began' | 'ended' | 'unknown'
+export function addVpAudioInterruptionListener(handler: (type: VpAudioInterruption) => void): () => void {
+const ses: any = (globalThis as any).SharedAudioSession
+if (!ses || typeof ses.addInterruptionListener !== 'function') return () => {}
+const listener = (type: any) => {
+try { handler(type === 'began' || type === 'ended' ? type : 'unknown') } catch (e) {}
+}
+try { ses.addInterruptionListener(listener) } catch (e) { return () => {} }
+return () => {
+try { ses.removeInterruptionListener?.(listener) } catch (e) {}
+}
+}
+export async function activateVpAudioSession(): Promise<boolean> {
+const ses: any = (globalThis as any).SharedAudioSession
+if (!ses) return false
+try { await ses.setCategory('playback', []) } catch (e) {}
+try { await ses.setActive(true); return true } catch (e) { return false }
+}
+// 中断 ended 兜底：其他软件只是暂停播放、没有杀进程/释放会话时，
+// 系统可能不发 ended（真机反馈），音乐就永远不恢复。官方
+// isOtherAudioPlaying 可判读「还有没有别家在出声」：连续两次为
+// false（约 2 秒稳定，避开对方切歌间隙）且本会话能重新激活
+// （来电等真中断期间 setActive 会失败，继续等），才算占用退出。
+// stillWanted 由调用方判读恢复意图是否还在（手动暂停/关闭即取消）。
+export function watchVpAudioInterruptionEnd(handler: () => void, stillWanted: () => boolean): () => void {
+const ses: any = (globalThis as any).SharedAudioSession
+if (!ses) return () => {}
+let cancelled = false
+let stable = 0
+let timer: any = null
+const tick = async () => {
+if (cancelled || !stillWanted()) return
+let other: any = null
+try { other = await ses.isOtherAudioPlaying } catch (e) {}
+if (cancelled || !stillWanted()) return
+if (other === false) stable += 1
+else stable = 0
+if (stable >= 2) {
+const ok = await activateVpAudioSession()
+if (ok && !cancelled && stillWanted()) { handler(); return }
+stable = 0
+}
+if (!cancelled) timer = setTimeout(tick, 1000)
+}
+timer = setTimeout(tick, 1000)
+return () => { cancelled = true; if (timer) clearTimeout(timer) }
+}
+// 大列表增量渲染窗口：首屏上限 + 点「显示更多」滚动补齐（宿主无可靠的
+// 滚动到底回调，增量补齐走显式按钮，与既有翻页并存不冲突）。
+// 已有翻页的列表（视频结果/源库/直播频道/选集）保持原翻页口径，不套窗口。
+export const LIST_WINDOW_FIRST = 60
+export const LIST_WINDOW_STEP = 60
+export type ListWindow = { limit: number; hasMore: boolean; remaining: number; next: number }
+export function listWindow(total: any, shown: any, first: any = LIST_WINDOW_FIRST, step: any = LIST_WINDOW_STEP): ListWindow {
+const t = Math.max(0, Math.floor(Number(total) || 0))
+const f = Math.max(1, Math.floor(Number(first) || LIST_WINDOW_FIRST))
+const s = Math.max(1, Math.floor(Number(step) || LIST_WINDOW_STEP))
+const cur = Math.floor(Number(shown) || 0)
+const limit = Math.min(t, Math.max(f, cur))
+return { limit, hasMore: limit < t, remaining: t - limit, next: Math.min(t, limit + s) }
+}
+// 封面降采样：只改写已知尺寸形态（QQ R宽x高、网易云 param=宽x高、
+// 酷狗 {size} 占位、已有 w/width 查询参数），未知形态原样返回——
+// 给不认识的地址擅自拼参数可能让带签名的直链失效，得不偿失。
+// targetPx 是目标像素宽（显示 pt × 2 左右），只降不升：原图更小就不动。
+// 同一原图在同一显示尺寸下恒定产出同一字符串，宿主图片缓存才能命中，
+// 列表重渲染不反复重新下载同一张封面。
+const COVER_BUCKETS = [90, 150, 300, 500, 800]
+function coverBucket(targetPx: number): number {
+for (const b of COVER_BUCKETS) if (b >= targetPx) return b
+return COVER_BUCKETS[COVER_BUCKETS.length - 1]
+}
+// 降采样结果缓存：列表每行每渲染都跑正则改写，同一地址同尺寸恒定，
+// 有界 Map 命中即返回，省掉重复正则（与负缓存同上限口径）。
+const coverThumbCache = new Map()
+export function coverThumbUrl(url: any, targetPx: any): string {
+const cacheKey = String(url == null ? '' : url) + '|' + String(targetPx)
+const hit = coverThumbCache.get(cacheKey)
+if (hit !== undefined) return hit
+const out = coverThumbUrlInner(url, targetPx)
+if (coverThumbCache.size >= 300) coverThumbCache.clear()
+coverThumbCache.set(cacheKey, out)
+return out
+}
+function coverThumbUrlInner(url: any, targetPx: any): string {
+const raw = String(url == null ? '' : url).trim()
+// 协议相对地址补 https 再走降采样；data: 内嵌图原样返回（无网络重试成本）。
+const u = raw.indexOf('//') === 0 ? 'https:' + raw : raw
+if (!u || !/^https?:\/\//i.test(u)) return u
+const target = Math.max(48, Math.floor(Number(targetPx) || 0))
+const bucket = coverBucket(target)
+// QQ 音乐专辑图：.../T002R800x800M000<mid>.jpg，尺寸段可直接换小档。
+const qq = u.match(/R(\d+)x(\d+)(M\d+)/)
+if (qq && Number(qq[1]) > bucket) return u.replace(qq[0], 'R' + bucket + 'x' + bucket + qq[3])
+// 网易云图片：?param=800y800 或 param=800x800，换成目标档（保持分隔符）。
+const param = u.match(/([?&]param=)(\d+)([xy])(\d+)/)
+if (param && Number(param[2]) > bucket) return u.replace(param[0], param[1] + bucket + param[3] + bucket)
+// 酷狗等 {size} 占位未替换干净时补上目标档，避免宿主拿占位串去请求。
+if (u.indexOf('{size}') >= 0) return u.split('{size}').join(String(bucket))
+// 已有 w=/width= 查询参数且明显大于目标时降到目标档，其余参数不动。
+const wq = u.match(/([?&](?:w|width)=)(\d+)/)
+if (wq && Number(wq[2]) > target) return u.replace(wq[0], wq[1] + String(target))
+return u
+}
+// 封面失败负缓存：同一地址失败后一段时间内不再尝试加载，直接显示占位，
+// 避免坏图在列表每次重渲染/滚动回来时反复重试拖慢首屏。
+// 宿主 Image 目前没有失败回调（真机未验证过 onError 类属性，不敢乱挂），
+// 因此当前只有形态判定在生效（非 http 地址、占位串不加载），尚无调用方
+// 喂 markFailed；将来宿主若提供失败回调，直接接 markFailed 即可，口径不变。
+// 条目有上限、过期可重试：网络恢复后坏图不会被永久判死。
+export type CoverGate = {
+shouldLoad: (url: any) => boolean
+markFailed: (url: any) => void
+markOk: (url: any) => void
+size: () => number
+}
+export function createCoverGate(opts: { max?: number; ttlMs?: number; now?: () => number } = {}): CoverGate {
+const max = Math.max(1, Math.floor(Number(opts.max) || 300))
+const ttl = Math.max(0, Number(opts.ttlMs == null ? 10 * 60 * 1000 : opts.ttlMs) || 0)
+const nowFn = opts.now || (() => Date.now())
+const failedAt = new Map<string, number>()
+const keyOf = (url: any) => String(url == null ? '' : url).trim()
+return {
+shouldLoad(url: any): boolean {
+const k = keyOf(url)
+if (/^data:image\//i.test(k)) return true
+if (!k || !(/^(https?:)?\/\//i.test(k)) || k.indexOf('{size}') >= 0) return false
+const at = failedAt.get(k)
+if (at == null) return true
+if (nowFn() - at >= ttl) { failedAt.delete(k); return true }
+return false
+},
+markFailed(url: any): void {
+const k = keyOf(url)
+if (!k) return
+failedAt.delete(k)
+failedAt.set(k, nowFn())
+while (failedAt.size > max) {
+const oldest = failedAt.keys().next().value as string
+failedAt.delete(oldest)
+}
+},
+markOk(url: any): void { failedAt.delete(keyOf(url)) },
+size(): number { return failedAt.size },
+}
+}
+
+// 轻量耗时诊断节流（第 0 期基线，公共层）：同标签至少间隔 minIntervalMs 才记
+// 一条，超过 slowMs 的慢操作不受节流（正是要抓的卡顿）；只记
+// 标签+毫秒+计数类细节，不记标题/链接等内容，日志不拖性能。
+export type DiagTimingGate = (label: string, startedAt: number,
+detail?: string) => boolean;
+export function createDiagTimingGate(opts: {
+emit: (text: string) => void; minIntervalMs?: number; slowMs?: number;
+now?: () => number }): DiagTimingGate {
+const minInterval = Math.max(0, Number(opts.minIntervalMs) || 0);
+const slow = Math.max(0, Number(opts.slowMs) || 0);
+const nowFn = opts.now || (() => Date.now());
+const lastAt = new Map<string, number>();
+return (label, startedAt, detail) => {
+const now = nowFn();
+const ms = Math.max(0, Math.round(now - (Number(startedAt) || now)));
+const last = lastAt.get(label);
+if (ms < slow && last != null && now - last < minInterval) return false;
+// 标签表封顶：标签本应是固定集合，万一调用方拼了动态标签，
+// 也不许诊断本身无界增长拖性能；淘汰最旧标签即可。
+lastAt.delete(label);
+lastAt.set(label, now);
+while (lastAt.size > 64) {
+const oldest = lastAt.keys().next().value;
+if (oldest == null) break;
+lastAt.delete(oldest);
+}
+opts.emit("[耗时] " + label + " " + ms + "ms" +
+(detail ? "（" + detail + "）" : ""));
+return true;
+};
+}
+
+// ============ 小窗保活循环视频素材（原 keepalive_asset.ts 合并减少文件数） ============
 // 后台保活小窗的循环视频（480×270、8 秒、静音音轨），base64 内嵌。
 // 为什么不直接放 .mp4 文件：仓库走文本快照推送，二进制文件进不去；
 // 首次启用保活时由 runtime.py 的 materializeKeepalive 落盘到 App 根目录，之后复用。

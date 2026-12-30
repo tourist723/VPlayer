@@ -1532,7 +1532,7 @@ def main():
             r=remux_ts_to_mp4(p,out)
             if r.get('ok'):
                 r['path']=out
-            result={'ok':True,'data':r,'logs':'','reused':False}
+            result={'ok':True,'data':r,'logs':'','reused':False,'nonce':_REQ_NONCE}
             print('VH_RESULT='+_dump(result))
             return
         if req.get('operation')=='repairMp4Seek':
@@ -1540,7 +1540,7 @@ def main():
             if not _src_allowed(p):
                 raise ValueError('路径不合法')
             r=repair_mp4_seek(p)
-            result={'ok':True,'data':r,'logs':'','reused':False}
+            result={'ok':True,'data':r,'logs':'','reused':False,'nonce':_REQ_NONCE}
             print('VH_RESULT='+_dump(result))
             return
         # PikPak 缓存校验：大小、文件头、moov 时长与轨道编码（路径限 allowDirs）。
@@ -1619,7 +1619,7 @@ def main():
             is_ts=len(head)>=1 and head[0]==0x47
             result={'ok':True,'data':{'size':size,'headHex':head.hex(),'hasMoov':has_moov,
                 'hasFtyp':has_ftyp,'duration':duration,'codecs':codecs,'tracks':tracks,
-                'container':'ts' if is_ts else ''},'logs':'','reused':False}
+                'container':'ts' if is_ts else ''},'logs':'','reused':False,'nonce':_REQ_NONCE}
             print('VH_RESULT='+_dump(result))
             return
         # 源文件自检：确认每个源「读得到」。覆盖安装后源可能搬家或权限变化，

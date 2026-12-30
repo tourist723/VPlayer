@@ -7,3 +7,4 @@ __pycache__/
 .screenshots/
 .tmp_diag/
 .cmsrun_test_tmp.ts
+.pikpak_segment_test_tmp.ts

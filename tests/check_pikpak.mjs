@@ -6,14 +6,20 @@ import {parseShareText, captchaSign, classifyFile, normalizeFile,
   pickPlaybackCandidates, PikPakShareClient, shareStatusError, codecKnownPlayable, parseDuration, formatDuration, durationOf, thumbOf} from '../pikpak_cache.ts'
 import {sanitizePikPakFav, sanitizePikPakFavList, togglePikPakFavorite,
   groupPikPakFavorites, pikpakFavKey, pikpakFavShareUrl} from '../pikpak_cache.ts'
-import {createPikPakTaskQueue} from '../pikpak_cache.ts'
+import {createPikPakTaskQueue, canTransitionCachePhase, cacheTaskKeyFor,
+  monotonicCacheProgress, sanitizeCacheTaskTable,
+  planCacheTaskReconcile, CACHE_PHASE_LABEL, planCacheFinish,
+  durationTruncated, isSuspectCompleteCacheEntry,
+  bestCacheEntryByBaseKey, completeCacheByFileId,
+  findCompleteCacheByFileId, orderCacheTasksActiveFirst} from '../pikpak_cache.ts'
+import {createDiagTimingGate} from '../share.ts'
 import {readFileSync, writeFileSync, unlinkSync} from 'node:fs'
 // shipped TS 相对导入无扩展名，Node 测试临时改写扩展名后动态导入
 const hostSrc = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
 const segSrc = hostSrc.split('// __SEGMENT_BEGIN__')[1].split('// __SEGMENT_END__')[0]
 writeFileSync(new URL('../.pikpak_segment_test_tmp.ts', import.meta.url),
   'import { parseContentRange } from "./pikpak_cache.ts"\n' + segSrc)
-const {planSegments, segmentRangeHeader, downloadSegmented, isDownloadStalled} =
+const {planSegments, segmentRangeHeader, downloadSegmented, isDownloadStalled, armCancel} =
   await import('../.pikpak_segment_test_tmp.ts')
 unlinkSync(new URL('../.pikpak_segment_test_tmp.ts', import.meta.url))
 import {verifyDownloadedSize, verifyCacheBytes, probeMp4, progressFraction,
@@ -21,7 +27,8 @@ import {verifyDownloadedSize, verifyCacheBytes, probeMp4, progressFraction,
   resumeOffsetFor, plan416Recovery, chainIdFor, baseCacheKey, probeHead, headHex, isErrorPageHead,
   migrateLegacyCacheIndex, inspectMp4, judgeMp4, mp4CodecPlayable,
   cacheDeletePartition, cacheOtherChainPartition, cacheSiblingPaths,
-  isCacheOwnedFileName, planOrphanCacheFiles} from '../pikpak_cache.ts'
+  isCacheOwnedFileName, planOrphanCacheFiles, cacheCandidateKeys,
+  cacheKeyDigestPrefixes, planDerivedCacheFiles} from '../pikpak_cache.ts'
 
 const checks = []
 const check = (name, fn) => {
@@ -496,7 +503,7 @@ check('链标识隔离 + 首字节探针 + 旧索引迁移', () => {
   const viewSrc2 = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(viewSrc2.includes('pikpakCacheKey(ref.shareId, file.id, chainId)'), '缓存 key 含链标识')
   must(viewSrc2.includes('peekPikPakCacheAny'), '视频行按任意链查缓存状态')
-  must(viewSrc2.includes('void deleteCacheEntry(entry.key)') && viewSrc2.includes('await removePikPakCacheEntry(base)'), '删除缓存走统一入口并刷新行状态')
+  must(viewSrc2.includes('void deleteCacheEntry(entry.key)') && viewSrc2.includes('await removePikPakCacheEntry(base, hints)'), '删除缓存走统一入口并刷新行状态')
   must(hostSrc.includes('probeRemoteHead'), '下载前预检文件头与总大小')
   must(hostSrc.includes('localHeadBad'), '续传前校验本地半截文件头')
 })
@@ -536,13 +543,32 @@ check('MPEG-TS 容器识别：登记完整不重下，remux 接线', () => {
   must(runtime.includes('_hevc_sps_info') && runtime.includes('track["width"], track["height"]'), 'HEVC 宽高写入视频轨')
   must(hostSrc.includes('videoFrames') && hostSrc.includes('audioDuration'), 'remux diag 完整性字段')
   must(!/structureUnknown|tailHex|8388608/.test(hostSrc), '不引入早期探针构造')
+  const bridge = readFileSync(new URL('../bridge.ts', import.meta.url), 'utf8')
+  must(bridge.includes('runHostPython') && bridge.includes('_hostQueue'),
+    '宿主 Python 调用统一串行队列')
+  eq((bridge.match(/Python\.runFile/g) || []).length, 2,
+    'bridge 内只剩队列一处 runFile（另一处为注释）')
+  must(bridge.includes('cacheBridgeOp') && bridge.includes('runViaShell(payload'),
+    '转封装优先独立子进程通道')
+  must(bridge.includes('await waitRemuxIdle(190000)'),
+    '全源搜索下一批等转封装落定')
+  must(bridge.includes("kind!=='protocol'") && bridge.includes('attempt<2'),
+    '桥无返回自动重试一次')
+  must(runtime.includes("'nonce':_REQ_NONCE"), '缓存 op 回带 nonce 防串话')
+  must(hostSrc.includes('adoptProduct') && hostSrc.includes('认领完成'),
+    '桥无返回认领已落盘封装产物')
+  must(hostSrc.includes('alreadyFull') && hostSrc.includes('续传只校验/转封装'),
+    '已下满续传跳过探活只封装')
+  must(hostSrc.includes('registerPartialEarly("ts")') &&
+    hostSrc.includes('registerPartial("ts")'),
+    '封装失败半截登记保留 TS 标记')
 })
 
 check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(viewSrc.includes('const inResult ='), '结果阶段判定')
   must(viewSrc.includes('props.section === "files"') && viewSrc.includes('props.section === "favs"') && viewSrc.includes('props.section === "cache"'), '网盘抽屉子 tab 文件/收藏/缓存过滤缺失')
-  must(viewSrc.includes('if (!playing && currentRef && stack.length'), '结果页播放时隐藏跳播放器')
+  must(viewSrc.includes('if (inOriginResult)') && !viewSrc.includes('if (!playing && inOriginResult)'), '网盘播放不锁子 tab：结果页在播放器下方照常显示')
   must(!viewSrc.includes('title="缓存队列"'), '独立缓存队列区块删除')
   must(viewSrc.includes('缓存列表') && viewSrc.includes('title="缓存管理"'), '队列合并进缓存管理')
   must(viewSrc.includes('enqueueCache(ref: ShareRef, file: ShareFile, wantPlay = false)'), '缓存默认静默不设播放意图')
@@ -579,16 +605,17 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   const pikSrc = readFileSync(new URL('../pikpak_cache.ts', import.meta.url), 'utf8')
   must(pikSrc.includes('captchaCache') && pikSrc.includes('Promise.all([worker()'), 'captcha 跨客户端缓存+并行补查提速')
   must(viewSrc.includes('systemImage="house"') && viewSrc.includes('setCurrentRef(null); setStackAll([]); setFiles([]); setNextPage("")'), '结果页首页键回网盘 tab 首页')
-  must((viewSrc.match(/title="" systemImage=/g) || []).length === 4 && (viewSrc.match(/width=\{quarterButtonWidth\(\)\}/g) || []).length === 4, '结果页首页/返回/筛选/收藏四按钮只保留图标等宽排列')
+  must((viewSrc.match(/title="" accessibilityLabel=/g) || []).length === 4 && (viewSrc.match(/width=\{quarterButtonWidth\(\)\}/g) || []).length === 4, '结果页首页/返回/筛选/收藏四按钮只保留图标等宽排列')
   must(viewSrc.includes('systemImage="chevron.left"') && viewSrc.includes('void goBack()'), '结果页加回返回按钮')
   must(viewSrc.includes('title={showFavs ? "收起收藏"') && !viewSrc.includes('<Text font="footnote">{"收藏列表'), '收藏收起行与其它按钮同半宽胶囊风格')
   must(viewSrc.includes('"查看缓存（" + String(tasks.length) + "）"') && !viewSrc.includes('个任务）"'), '查看缓存按钮文字完整不截断')
   must(viewSrc.includes('xmark.circle.fill') && viewSrc.includes('action={() => setInput("")}'), '链接输入框 × 一键清除')
-  must(viewSrc.includes('const [showFavs, setShowFavs] = useState(false)') && viewSrc.includes('{showFavs ? favRows : null}') && !viewSrc.includes('showFavs || props.section === "favs" ? favRows') && viewSrc.includes('backfillFavMeta()'), '收藏列表默认收起（收藏子 tab 不强制展开），展开/收起只认开关，展开补查名称封面')
+  must(viewSrc.includes('const [showFavs, setShowFavs] = useState(true)') && viewSrc.includes('{showFavs ? favRows : null}') && !viewSrc.includes('showFavs || props.section === "favs" ? favRows') && viewSrc.includes('props.section === "favs" && showFavs) backfillFavMeta()'), '收藏列表默认展开，展开/收起只认开关，进收藏子 tab 补查名称封面')
   must(viewSrc.includes('shareMeta(page.files)') && viewSrc.includes('fetchFavMeta(ref)'), '收藏链接自动获取名称和封面')
   must(viewSrc.includes('stackRef.current.length > 1') && viewSrc.includes('stackRef.current.slice(0, -1)') && viewSrc.includes('stackRef.current.concat([level])'), '返回逐级回退读最新浏览栈镜像，不被旧闭包栈带回文件页')
   const indexSrc = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
-  must(viewSrc.includes('void openShare(ref, item.title, "favs")') && viewSrc.includes('resultOriginRef.current = origin === "favs" ? "favs" : "files"') && viewSrc.includes('props.onExitResult(origin)') && indexSrc.includes("onExitResult={(origin:string)=>setPikSub(origin==='favs'?'favs':'files')}"), '收藏进入的结果页逐级退到最底层回收藏 tab，粘贴进入回文件页')
+  must(viewSrc.includes('void openShare(ref, item.title, "favs")') && viewSrc.includes('setResultOriginAll(origin === "favs" ? "favs" : "files")') && !viewSrc.includes('onOpenResult') && !viewSrc.includes('onExitResult') && !indexSrc.includes('onOpenResult') && !indexSrc.includes('onExitResult'), '收藏链接在收藏内打开不跳文件子 tab（无跨子 tab 回调）')
+  must(viewSrc.includes('const inOriginResult = inResult && (!props.section || props.section === resultOrigin)') && viewSrc.includes('if (inOriginResult)') && viewSrc.includes('!(inResult && resultOrigin === "favs" && props.section === "favs")') && viewSrc.includes('!(inResult && resultOrigin === "files")'), '结果页只在来源子 tab 显示，切换子 tab 只隐藏、浏览栈层级保留，切回原层级；退到底回来源列表')
   must(!viewSrc.includes('backSwipe') && viewSrc.includes('左右滑已统一为子 tab 切换') && viewSrc.includes('void goBack()'), '文件夹返回只用按钮，左右滑统一子 tab 切换不双触发')
   must(viewSrc.includes('videoOnly') && viewSrc.includes('f.kind === "video" || f.kind === "folder"'), '筛选按钮只显示视频（保留文件夹导航）再点关闭')
   must(viewSrc.includes('task.status === "running" ? "systemOrange"'), '缓存中状态黄色显示（与源链接收藏同色 systemOrange）')
@@ -624,7 +651,7 @@ await checkAsync('同一视频点击开关：再点取消，取消收尾前不�
   must(viewSrc.includes('t.payload.file.id === file.id'), '同 fileId 跨分享也认同一视频')
   must(viewSrc.includes('cacheVerifyPending') && viewSrc.includes('cacheVerifyCancelled'),
     '已缓存校验期间重复点击不产生第二个任务')
-  must(viewSrc.includes('缓存中，点击取消'), '行状态提示再点取消')
+  must(viewSrc.includes('CACHE_PHASE_LABEL[task.phase]') && viewSrc.includes('，点击取消'), '行状态按阶段提示再点取消')
 })
 
 check('删除彻底：全部链+兄弟文件+孤儿计划', () => {
@@ -670,12 +697,35 @@ check('删除彻底：全部链+兄弟文件+孤儿计划', () => {
   const host = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
   must(viewSrc.includes('async function deleteCacheEntry') &&
     viewSrc.includes('queue.cancel(t.id)'), '删除先取消同视频任务并等收尾')
+  must(viewSrc.includes('缓存任务仍在收尾，未删除，稍后再删。') &&
+    !viewSrc.includes('超时后仍删'), '单删等待超时须中止删除，不得强删后被任务写回')
   must((viewSrc.match(/void deleteCacheEntry\(/g) || []).length >= 3,
     '完整/任务/半截三处删除统一入口')
   must(viewSrc.includes('cleanupPikPakCacheOrphans(props.diag)'),
     '打开缓存管理触发孤儿清理')
-  must(host.includes('cacheDeletePartition(loadPikPakCacheIndex(), key)'),
-    '宿主删除按全部链归组')
+  must(host.includes('bases.indexOf(baseCacheKey(e.key)) >= 0') &&
+    host.includes('fileId && e.fileId === fileId'),
+    '宿主删除按全部链+同 fileId 跨分享归组')
+  // 取消后半截未登记索引的残留：按候选链摘要定向删，保留引用不删
+  const cand = cacheCandidateKeys(['S/F'], 'transcoded', '720p')
+  must(cand.includes('S/F#t720p') && cand.includes('S/F#origin') &&
+    cand.includes('S/F#transcoded'), '候选链 key 展开全部可能链')
+  const digest = md5Hex('S/F#t720p').slice(0, 24)
+  const keepDigest = md5Hex('S/G#t720p').slice(0, 24)
+  const derived = planDerivedCacheFiles(
+    [digest + '.mp4', digest + '.mp4.remux.mp4', digest + '.cover.jpg',
+     keepDigest + '.mp4', '我的视频.mp4'], cand, [keepDigest + '.mp4'])
+  eq(derived.length, 3, '未登记半截+remux+封面按摘要整组删')
+  const protectedPlan = planOrphanCacheFiles(
+    [digest + '.mkv'], [], [], cacheKeyDigestPrefixes(cand))
+  eq(protectedPlan.length, 0, '待续传任务半截受摘要保护不被孤儿清理误删')
+  must(host.includes('await registerPartialEarly();\ntry {\nphase("downloading");'),
+    '下载前先登记半截，取消后删除有索引依据')
+  must(host.includes('planDerivedCacheFiles(names, candidateKeys, keepNames)') &&
+    host.includes('savePikPakCacheTaskTable({'),
+    '删除扫目录清未登记残留并同步清任务表')
+  must(host.includes('taskTableDigestPrefixes()'),
+    '孤儿清理保护待续传任务半截')
   must(host.includes('removeCacheEntryFiles') && host.includes('cacheEntryFilePaths'),
     '宿主删除文件整组（路径兄弟+封面+推导落盘名）')
   must(host.includes('protectCacheNames') && host.includes('isProtectedCacheName(e.path)'),
@@ -715,6 +765,308 @@ check('网盘收藏打开提示与清除已结束按钮', () => {
     '打开文件夹不再上方通知栏播报，只保留行内转圈')
   must(viewSrc.includes('setOpeningFolderAll("")'),
     '文件夹打开结束清打开中状态')
+})
+
+
+check('缓存状态机：阶段单向推进与终态', () => {
+  eq(canTransitionCachePhase('queued', 'resolving'), true, '排队->解析')
+  eq(canTransitionCachePhase('resolving', 'queued'), true, '预解析完回排队等下载槽')
+  eq(canTransitionCachePhase('resolving', 'downloading'), true, '解析->下载')
+  eq(canTransitionCachePhase('downloading', 'verifying'), true, '下载->校验')
+  eq(canTransitionCachePhase('verifying', 'remuxing'), true, '校验->转封装')
+  eq(canTransitionCachePhase('remuxing', 'done'), true, '转封装->完成')
+  eq(canTransitionCachePhase('verifying', 'done'), true, '校验->完成（非 TS）')
+  eq(canTransitionCachePhase('downloading', 'done'), false, '下载不能跳过校验直接完成')
+  eq(canTransitionCachePhase('queued', 'downloading'), false, '排队不能跳过解析')
+  eq(canTransitionCachePhase('done', 'downloading'), false, '终态不回退')
+  eq(canTransitionCachePhase('failed', 'queued'), false, '失败重缓存走新代次新任务')
+  eq(CACHE_PHASE_LABEL.downloading, '下载中', '阶段中文名')
+})
+
+check('同视频去重键统一与进度不回退', () => {
+  eq(cacheTaskKeyFor('S1', 'F1'), cacheTaskKeyFor('S2', 'F1'),
+    '同 fileId 跨分享同一去重键')
+  must(cacheTaskKeyFor('S1', 'F1') !== cacheTaskKeyFor('S1', 'F2'),
+    '不同 fileId 不同键')
+  eq(monotonicCacheProgress(500, 300), 500, '重试回退值不显示回退')
+  eq(monotonicCacheProgress(500, 700), 700, '正常推进')
+  eq(monotonicCacheProgress(500, 0, true), 0, '显式换链才重置')
+})
+
+check('跨分享完整缓存命中与整页建表', () => {
+  const idx = [
+    {key: 'S1/F1#t720p', path: '/c/a.mp4', name: 'a', size: 100,
+      expected: 100, complete: true, at: 10, fileId: 'F1'},
+    {key: 'S2/F1#origin', path: '/c/b.mp4', name: 'a', size: 50,
+      expected: 200, complete: false, at: 20, fileId: 'F1'},
+    {key: 'S2/F2#t720p', path: '/c/c.mp4', name: 'c', size: 30,
+      expected: 90, complete: false, at: 30, fileId: 'F2'},
+    {key: 'S3/F3', path: '/c/d.mp4', name: 'd', size: 10,
+      expected: 10, complete: true, at: 5},
+  ]
+  // 换分享打开 F1：完整条目命中，不因本分享只有半截就重下
+  eq(findCompleteCacheByFileId(idx, 'F1').key, 'S1/F1#t720p', '跨分享完整命中')
+  eq(findCompleteCacheByFileId(idx, 'F2'), null, '半截不跨分享复用')
+  eq(findCompleteCacheByFileId(idx, ''), null, '无 fileId 不命中')
+  eq(findCompleteCacheByFileId(idx, 'F3').key, 'S3/F3',
+    '条目缺 fileId 时退回 key 后段')
+  const byBase = bestCacheEntryByBaseKey(idx)
+  eq(byBase['S1/F1'].complete, true, '按 base 建表取完整代表')
+  eq(byBase['S2/F2'].size, 30, '半截代表保留供续传显示')
+  const byFile = completeCacheByFileId(idx)
+  eq(byFile.F1.key, 'S1/F1#t720p', 'fileId 建表只收完整')
+  eq(byFile.F2, undefined, 'fileId 建表不收半截')
+})
+
+check('缓存列表进行中置顶、任务表封顶保活跃', () => {
+  const tasks = [{id: 'a', status: 'done'}, {id: 'b', status: 'queued'},
+    {id: 'c', status: 'failed'}, {id: 'd', status: 'running'}]
+  eq(orderCacheTasksActiveFirst(tasks).map((t) => t.id).join(','),
+    'b,d,a,c', '排队/下载置顶且组内原序')
+  // 105 个任务全表同 updatedAt：封顶 100 不许丢活跃任务
+  const many = []
+  for (let i = 0; i < 100; i++)
+    many.push({taskId: 'file:T' + i, baseKey: 'S/T' + i, generation: 1,
+      phase: 'failed', shareId: 'S', fileId: 'T' + i, updatedAt: 1000})
+  for (let i = 0; i < 5; i++)
+    many.push({taskId: 'file:Q' + i, baseKey: 'S/Q' + i, generation: 1,
+      phase: 'queued', shareId: 'S', fileId: 'Q' + i, updatedAt: 1000})
+  const table = sanitizeCacheTaskTable({tasks: many, generations: {}})
+  eq(table.tasks.length, 100, '任务表封顶 100')
+  eq(table.tasks.filter((t) => t.phase === 'queued').length, 5,
+    '活跃任务全保留，终态让位')
+})
+
+check('耗时诊断节流：同标签限频、慢操作不节流', () => {
+  const lines = []
+  let now = 100000
+  const gate = createDiagTimingGate({emit: (t) => lines.push(t),
+    minIntervalMs: 5000, slowMs: 800, now: () => now})
+  eq(gate('切tab·视频', now - 50), true, '首次记录')
+  now += 1000
+  eq(gate('切tab·视频', now - 50), false, '5 秒内同标签节流')
+  eq(gate('切tab·网盘', now - 50), true, '不同标签各记一条')
+  now += 1000
+  eq(gate('切tab·视频', now - 900), true, '慢于 800ms 不节流')
+  must(lines[0].includes('[耗时] 切tab·视频 50ms'), '耗时行形态')
+  // 标签表封顶：动态标签灌 200 个也不无界增长（淘汰最旧后可再记）
+  const gate2 = createDiagTimingGate({emit: () => {},
+    minIntervalMs: 60000, slowMs: 800, now: () => now})
+  for (let i = 0; i < 200; i++) gate2('动态' + i, now - 10)
+  eq(gate2('动态0', now - 10), true, '最旧标签被淘汰后可再记')
+  eq(gate2('动态199', now - 10), false, '最近标签仍节流')
+})
+
+await checkAsync('代次守卫：取消/删除/重缓存递增，旧回调丢弃', async () => {
+  const gates = []
+  const q = createPikPakTaskQueue({maxParallel: 1, onChange: () => {},
+    run: async (task) => {
+      await new Promise((res) => gates.push(res))
+      if (task.token.cancelled) throw new Error('已取消缓存。')
+    }})
+  eq(q.enqueue('file:F1', {}), true, '入队')
+  eq(q.enqueue('file:F2', {}), true, '第二个排队（单下载）')
+  eq(q.list().find((t) => t.id === 'file:F2').status, 'queued',
+    '默认单下载：第二个只排队不并行')
+  const gen1 = q.list().find((t) => t.id === 'file:F1').generation
+  eq(q.isCurrent('file:F1', gen1), true, '当前代次有效')
+  eq(q.setPhase('file:F1', gen1, 'resolving'), true, '阶段推进')
+  eq(q.setPhase('file:F1', gen1, 'done'), false, '非法阶段跳变拒绝')
+  eq(q.cancel('file:F1'), true, '取消运行任务')
+  must(q.generationOf('file:F1') > gen1, '取消递增代次')
+  eq(q.isCurrent('file:F1', gen1), false, '旧代次失效')
+  eq(q.setPhase('file:F1', gen1, 'downloading'), false,
+    '旧代次阶段回调丢弃')
+  gates.shift()(); await new Promise((r) => setTimeout(r, 0))
+  eq(q.list().find((t) => t.id === 'file:F1').status, 'cancelled', '取消终态')
+  eq(q.list().find((t) => t.id === 'file:F1').phase, 'cancelled', '取消阶段')
+  must(q.list().find((t) => t.id === 'file:F1').error.includes('已取消'),
+    '取消记原因')
+  // F2 已自动开始下载（单槽释放）；删除不在表里的任务也递增代次
+  const genBefore = q.generationOf('file:gone')
+  q.remove('file:gone')
+  must(q.generationOf('file:gone') > genBefore, '删除递增代次（无任务也递增）')
+  // 重缓存：新代次大于旧代次
+  eq(q.enqueue('file:F1', {}), true, '取消后重缓存入队')
+  const gen2 = q.list().find((t) => t.id === 'file:F1').generation
+  must(gen2 > gen1, '重缓存代次递增')
+  eq(q.isCurrent('file:F1', gen1), false, '重缓存后旧回调仍丢弃')
+  gates.splice(0).forEach((res) => res())
+  await new Promise((r) => setTimeout(r, 0))
+})
+
+check('任务表清洗与启动对账计划', () => {
+  const table = sanitizeCacheTaskTable({
+    tasks: [
+      {taskId: 'file:F1', baseKey: 'S/F1', generation: 3, phase: 'downloading',
+       name: 'a.mp4', shareId: 'S', fileId: 'F1', completed: 999, total: 1000,
+       url: 'https://example.com/direct.mp4', updatedAt: 10},
+      {taskId: 'file:F2', baseKey: 'S/F2', generation: 1, phase: 'failed',
+       name: 'b.mp4', shareId: 'S', fileId: 'F2', completed: 50, total: 100,
+       error: '网络中断', url: 'https://mypikpak.com/s/S', updatedAt: 9},
+      {taskId: 'file:F3', baseKey: 'S/F3', generation: 2, phase: 'verifying',
+       name: 'c.mp4', shareId: 'S', fileId: 'F3', completed: 100, total: 100,
+       updatedAt: 8},
+      {taskId: '', shareId: '', fileId: ''},
+    ],
+    generations: {'file:F1': 5, 'file:gone': 7},
+  })
+  eq(table.tasks.length, 3, '非法任务清洗')
+  eq(table.tasks[0].url, '', '直链不落盘（只认分享链接）')
+  eq(table.tasks[1].url, 'https://mypikpak.com/s/S', '分享链接保留')
+  eq(table.generations['file:F1'], 5, '代次表不倒退')
+  eq(table.generations['file:gone'], 7, '已删任务代次保留防旧回调复活')
+  const index = sanitizePikPakCacheIndex([
+    {key: 'S/F3#t720p', path: '/c/c.mp4', name: 'c.mp4', size: 100,
+     expected: 100, complete: true, at: 1},
+    {key: 'S/F1#t720p', path: '/c/a.mp4', name: 'a.mp4', size: 400,
+     expected: 1000, complete: false, at: 1},
+  ])
+  const plan = planCacheTaskReconcile(table.tasks, index,
+    {'file:F1': 350, 'file:F2': 0})
+  const byId = Object.fromEntries(plan.map((a) => [a.record.taskId, a]))
+  eq(byId['file:F3'].action, 'drop-complete', '已有完整索引的任务丢弃不补通知')
+  eq(byId['file:F1'].action, 'restore-paused', '下载中断恢复待续传')
+  eq(byId['file:F1'].phase, 'cancelled', '中断阶段记已暂停')
+  eq(byId['file:F1'].completed, 350, '断点以磁盘大小为准（不认登记 999/索引 400）')
+  must(byId['file:F1'].error.includes('中断'), '中断记原因')
+  eq(byId['file:F2'].action, 'restore-terminal', '失败任务原样恢复')
+  eq(byId['file:F2'].error, '网络中断', '失败原因保留')
+  eq(byId['file:F2'].completed, 0, '文件已没时不假报进度')
+})
+
+check('对账恢复守卫：已有任务不覆盖、旧代次不复活', () => {
+  const q = createPikPakTaskQueue({maxParallel: 1, onChange: () => {},
+    run: async () => {}, generations: {'file:F9': 5}})
+  eq(q.restore('file:F9', {}, 'cancelled', 3, '旧记录'), false,
+    '代次已被删除递增的旧记录不恢复')
+  eq(q.restore('file:F9', {}, 'cancelled', 5, '待续传'), true,
+    '代次不倒退的记录正常恢复')
+  eq(q.restore('file:F9', {}, 'failed', 5, '覆盖'), false,
+    '已有任务不被对账覆盖')
+  eq(q.list().find((t) => t.id === 'file:F9').error, '待续传',
+    '原任务状态保留')
+})
+
+check('状态机接线：单下载+预解析+完成通知三道门', () => {
+  const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(viewSrc.includes('const MAX_PARALLEL_CACHE = 1'), '默认单下载')
+  must(viewSrc.includes('MAX_PRE_RESOLVE') && viewSrc.includes('kickPreResolve'),
+    '排队预解析')
+  must(viewSrc.includes('cacheTaskKeyFor(ref.shareId, file.id)'),
+    '入队去重键统一认 fileId')
+  must(!hostSrc.includes('notifyOnFinished'),
+    '下载管理器不再自带完成通知（校验前误报）')
+  must(viewSrc.includes('doneEntry') && viewSrc.includes('task.payload.notified'),
+    '完成通知在索引落盘后且只发一次')
+  must(viewSrc.includes('reconcilePikPakCacheTasks') &&
+    viewSrc.includes('persistCacheTasksNow'), '任务表落盘与启动对账')
+  must(viewSrc.includes('t.status + "|" + t.phase + "|" + String(t.generation)'),
+    '运行中取消/删除（status 不变、phase/代次变）须立即落盘防杀进程复活')
+  must(hostSrc.includes('vpPikpakCacheTasks'), '任务表 Storage 键')
+  must(viewSrc.includes('chainDisplayName') &&
+    viewSrc.includes('p.speed > 0'), '缓存管理显示阶段/速度/大小/链路')
+  must(hostSrc.includes('isCurrent') && hostSrc.includes('staleGeneration'),
+    '宿主代次守卫不写索引')
+  const indexSrc = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
+  must(indexSrc.includes('createDiagTimingGate') &&
+    indexSrc.includes('切tab·') && indexSrc.includes('详情·取选集') &&
+    indexSrc.includes('列表·结果更新'), '切tab/详情/列表耗时诊断')
+  must(viewSrc.includes('缓存阶段·') && viewSrc.includes('网盘列表·'),
+    '缓存阶段与网盘列表耗时诊断')
+  must(viewSrc.includes('noticeVisible') && viewSrc.includes('pendingDone'),
+    '完成通知不可见时不消费、回文件页补发')
+  must(viewSrc.includes('if (cacheVerifyPending.has(taskId)) cacheVerifyCancelled.add(taskId)'),
+    '删除只在校验进行中记取消，不吞下次点击')
+  must(viewSrc.includes('缓存任务仍在收尾，稍后再清理'),
+    '清空全部先等运行任务收尾')
+  must(hostSrc.includes('if (!alive()) return;') &&
+    hostSrc.includes('cacheDir + "/"'),
+    '旧代次不删文件、对账临时文件只删缓存目录内')
+})
+
+check('取消真实性：先取消后挂载补触发、磁盘进度、收尾屏障', () => {
+  let fired = 0
+  const late = {cancelled: true}
+  armCancel(late, () => { fired += 1 })
+  eq(fired, 1, '取消发生在挂载前，挂载即补触发')
+  const live = {cancelled: false}
+  armCancel(live, () => { fired += 1 })
+  eq(fired, 1, '未取消不误触发')
+  live.cancelled = true; live.cancel()
+  eq(fired, 2, '正常取消触发')
+  const host = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
+  eq((host.match(/armCancel\(token,/g) || []).length, 3,
+    '管理器/流式/分段三下载器都走 armCancel')
+  must(host.includes('进度真实性以磁盘字节为准') &&
+    host.includes('pikpakActualFileSize(destination)'),
+    '管理器进度轮询磁盘字节不滞后')
+  must(host.includes('取消收尾屏障') && host.includes('stable < 3'),
+    '取消等落盘稳定才放行下一个')
+  must(host.includes('缓存命中已落盘完整文件'),
+    '重缓存秒完成有诊断说明字节')
+  const view = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(view.includes('缓存取消收尾') && view.includes('已落盘'),
+    '取消行字节与磁盘对齐并记诊断')
+})
+
+
+check('续传收尾门：未下满/总大小未知不进封装', () => {
+  eq(planCacheFinish(400, 1000, 400), 'resume', '半截续传未下满')
+  eq(planCacheFinish(1000, 1000, 400), 'finish', '续传下满才封装')
+  eq(planCacheFinish(400, 0, 400), 'unknown-total',
+    '续传总大小未知不凭流结束判完成')
+  eq(planCacheFinish(1000, 0, 0), 'finish',
+    '全新下载流结束进校验（产物时长兜底）')
+  eq(planCacheFinish(1200, 1000, 400), 'oversize', '超总大小不完成')
+  eq(durationTruncated(300, 1000), true, '封装产物时长明显不足')
+  eq(durationTruncated(990, 1000), false, '时长接近不误判')
+  eq(durationTruncated(0, 1000), false, '时长未知不凭空判截断')
+})
+
+check('已封装半成品对账识别重做', () => {
+  const suspect = {key: 'S/F7#t720p', path: '/c/g.mp4.remux.mp4',
+    name: 'g.mp4', size: 300, expected: 1000, complete: true, at: 1,
+    duration: 300, container: 'ts-remux3'}
+  eq(isSuspectCompleteCacheEntry(suspect, 1000), true,
+    '封装产物时长不足认半成品')
+  eq(isSuspectCompleteCacheEntry({...suspect, duration: 990}, 1000),
+    false, '封装产物时长完整不误判')
+  const table = sanitizeCacheTaskTable({tasks: [
+    {taskId: 'file:F7', baseKey: 'S/F7', generation: 2, phase: 'done',
+     name: 'g.mp4', shareId: 'S', fileId: 'F7', duration: 1000,
+     completed: 300, total: 1000, updatedAt: 7},
+    {taskId: 'file:F8', baseKey: 'S/F8', generation: 1, phase: 'done',
+     name: 'h.mp4', shareId: 'S', fileId: 'F8', duration: 1000,
+     completed: 900, total: 1000, updatedAt: 6},
+  ]})
+  const index = sanitizePikPakCacheIndex([suspect,
+    {key: 'S/F8#t720p', path: '/c/h.mp4.remux.mp4', name: 'h.mp4',
+     size: 900, expected: 1000, complete: true, at: 1, duration: 990,
+     container: 'ts-remux3'}])
+  const plan = planCacheTaskReconcile(table.tasks, index,
+    {'file:F7': 300, 'file:F8': 900})
+  const byId = Object.fromEntries(plan.map((a) => [a.record.taskId, a]))
+  eq(byId['file:F7'].action, 'restore-paused', '半成品任务恢复待重做')
+  eq(byId['file:F7'].suspectComplete, true, '标记假完整供宿主清理')
+  eq(byId['file:F7'].completed, 0, '产物大小不冒充续传断点')
+  eq(byId['file:F8'].action, 'drop-complete', '真完整仍丢弃不补通知')
+  const host = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
+  must(host.includes('缓存未下满不进封装') &&
+    host.includes('planCacheFinish(actualNow, total, resumeFrom)'),
+    '宿主收尾门未下满不封装')
+  must(host.includes('封装产物不合格') &&
+    host.indexOf('verifyPikPakCacheFile(r.path') <
+    host.indexOf('await removeQuiet(path);', host.indexOf('verifyPikPakCacheFile(r.path')),
+    '封装产物先验后删源文件')
+  must(host.includes('对账清理已封装半成品') &&
+    host.includes('对账清除假完整缓存'),
+    '对账清半成品与假完整条目')
+  must(host.includes('续传总大小未知，无法确认已下满，未进封装'),
+    '总大小未知明确报未完成')
+  const view = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(view.includes('cached.expected || 0, file.duration || 0'),
+    '播放入口传原时长识别半成品')
 })
 
 let failed = 0

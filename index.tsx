@@ -1,13 +1,159 @@
-import {Navigation,NavigationStack,List,Section,Text,Button,TextField,Picker,VStack,HStack,ZStack,Image,Spacer,ScrollView,AVPlayerView,PIPStatus,ProgressView,Script,Path,useState,useRef,useEffect,useObservable} from 'scripting'
+import {
+Navigation,
+NavigationStack,
+List,
+Section,
+Text,
+Button,
+TextField,
+Picker,
+VStack,
+HStack,
+ZStack,
+Image,
+Spacer,
+ScrollView,
+AVPlayerView,
+PIPStatus,
+ProgressView,
+Script,
+Path,
+useState,
+useRef,
+useEffect,
+useObservable
+} from 'scripting'
 import * as ScriptingNS from 'scripting'
 import {PikPakView} from './pikpak_view'
-import {MusicView,VpBottomBar,vpTabSwipe,vpRightSwipe,vpWelcomeSwipe,vpGuarded} from './music_view'
+import {
+MusicView,
+VpBottomBar,
+vpTabSwipe,
+vpRightSwipe,
+vpWelcomeSwipe,
+vpGuarded
+} from './music_view'
 import {exportMusicSources,importMusicSources} from './music'
-import {call,importSource,importSources,fetchUrl,fetchMany,nativeFetchRaw,nativeFetchAvailable,httpHeaders,searchMany,threadStats,lastSearchChannel,lastBatchStats,builtIn,Source,SourceError,setSourceDir,sourcePath,checkSources} from './bridge'
-import {expandCmsSources,directoryItems,extractDirectoryTargets,subscriptionChildren,SUB_FILE_RE,cmsMetaFromBody,cmsRequest,isCmsFallback,CmsMeta} from './cms'
-import {epGrid,lineLabel,epLabels,epArrange,normName,fingerprint,planBatch,
-classifySource,dedupeExisting,baseNameOf,planOrphanAdoption,pruneInflatedIndex,isGeneratedImportFile,buildShareBundle,isShareBundle,shareBundleEntries,planShareFiles,buildBackup,parseBackup,backupCounts,mergeSiteList,mergeLivePlaylists,mergePikpakFavs,mergeByKey,mergeMusicData,extractSourceSite,cleanSiteUrl,SourceSite,NEW_APP_DIR,LEGACY_APP_DIRS,LEGACY_STORAGE_KEYS,planDirMigration,
-summarizeMigration,planStorageKeyMigration,parseLivePlaylist,parseLiveJson,isLivePlaylistText,sourceCodeExt,deepTextShape,livePlaylistRefs,liveGroups,normLiveGroup,liveChannelKey,LiveChannel,livePlaylistEpgUrls,parseEpgXml,isEpgXmlText,epgNowText,isIpv6Url,liveChannelIpv6Only,liveAutoUpdateDue,remapLiveFavs,normKeeperSetting,planKeeper,fallbackKeeper,isBkDenied,shouldTouchBk,pipRestartDelayMs,keeperStatusText,nextInlineLevel,inlineFrame,isUserClose,KeeperSetting,KeeperUiState,InlineLevel,KEEPALIVE_MP4_B64,KEEPALIVE_MP4_SIZE} from './share'
+import {
+call,
+importSource,
+importSources,
+fetchUrl,
+fetchMany,
+nativeFetchRaw,
+nativeFetchAvailable,
+httpHeaders,
+searchMany,
+probeSearchBridge,
+isHostAuthError,
+threadStats,
+lastSearchChannel,
+lastBatchStats,
+builtIn,
+Source,
+SourceError,
+setSourceDir,
+sourcePath,
+checkSources,
+runHostPython,
+cancelHostJobs
+} from './bridge'
+import {
+expandCmsSources,
+directoryItems,
+extractDirectoryTargets,
+subscriptionChildren,
+SUB_FILE_RE,
+cmsMetaFromBody,
+cmsRequest,
+isCmsFallback,
+CmsMeta
+} from './cms'
+import {
+epGrid,
+lineLabel,
+epLabels,
+epArrange,
+normName,
+fingerprint,
+planBatch,
+classifySource,
+dedupeExisting,
+baseNameOf,
+planOrphanAdoption,
+pruneInflatedIndex,
+isGeneratedImportFile,
+buildVideoBackup,
+isVideoBackup,
+videoBackupEntries,
+planVideoBackupFiles,
+buildBackup,
+parseBackup,
+backupCounts,buildModuleBackup,
+remapBackupSourceRefs,
+BACKUP_VERSION,
+mergeSiteList,
+mergeLivePlaylists,
+mergePikpakFavs,
+mergeByKey,
+mergeMusicData,
+extractSourceSite,
+cleanSiteUrl,
+SourceSite,
+NEW_APP_DIR,
+LEGACY_APP_DIRS,
+LEGACY_STORAGE_KEYS,
+planDirMigration,
+summarizeMigration,
+planStorageKeyMigration,
+coverThumbUrl,
+createCoverGate,
+createDiagTimingGate,
+parseLivePlaylist,
+parseLiveJson,
+isLivePlaylistText,
+sourceCodeExt,
+deepTextShape,
+livePlaylistRefs,
+liveGroups,
+normLiveGroup,
+liveChannelKey,
+liveFavKey,
+isLiveFav,
+migrateLiveFavs,
+mergeLiveFavs,
+toggleLiveFav as toggleLiveFavKey,
+planRestore,
+LiveChannel,
+livePlaylistEpgUrls,
+parseEpgXml,
+isEpgXmlText,
+epgNowText,
+isIpv6Url,
+liveChannelIpv6Only,
+liveAutoUpdateDue,
+remapLiveFavs,
+normKeeperSetting,
+planKeeper,
+fallbackKeeper,
+isBkDenied,
+shouldTouchBk,
+pipRestartDelayMs,
+keeperStatusText,
+nextInlineLevel,
+inlineFrame,
+isUserClose,
+KeeperSetting,
+KeeperUiState,
+InlineLevel,
+KEEPALIVE_MP4_B64,
+KEEPALIVE_MP4_SIZE,
+registerVpShutdown,
+runVpShutdown,
+addVpAudioInterruptionListener,
+activateVpAudioSession,
+watchVpAudioInterruptionEnd,
+} from './share'
 import {sanitizePikPakFavList} from './pikpak_cache'
 // controller 模式（官方 3.2.2 文档默认推荐写法）：
 // 按钮同一行：上一集 / 下一集 / 换源 / 收藏追剧 / 收起。
@@ -50,7 +196,7 @@ const GS_KEEP=3
 // searchable: undefined=未探测, true=已确认可搜, false=已确认不可搜（连续2次失败才标记）。
 // failCount: 累计失败次数，偶发网络抖动不立即标记，避免误杀正常源。
 // 版本标记：关于页显示、能力标记迁移都以它为准（每次发版只改这一处）。
-const VER='1.2.1'
+const VER='1.3.0'
 // 发布开关：true 时界面与日志会在版本号前加「测试版」前缀（留给后续候选版）；
 // 正式版为 false，界面只显示干净版本号，别处一行都不用改。
 // 注意 VER 本身不要带中文：它还当源能力缓存的版本号用（capsVer），带前缀会让所有源重算一遍。
@@ -63,6 +209,15 @@ type SourceCaps={[file:string]:{searchable?:boolean,checkedAt?:number,failCount?
 // 能力标记的进程内缓存：结果页每次渲染都要按文件查一遍（几百个源），
 // 每次都 Storage 读取 + JSON.parse 会把按键响应拖慢；写入口统一到 saveCaps 时失效。
 let pushDiagRef:((text:string)=>void)|null=null
+// 轻量耗时诊断（第 0 期冻结基线）：切 tab/详情/列表耗时节流记
+// 诊断日志（同标签 5 秒一条、慢于 800ms 不节流），只记标签与
+// 计数，不记剧名/链接；不进关键日志上屏，不拖渲染性能。
+const diagTiming=createDiagTimingGate({emit:(t:string)=>{try{pushDiagRef?.(t)}catch(e){}},minIntervalMs:5000,slowMs:800})
+// 封面地址过滤（视频仓一份）：非 http/占位地址不加载；宿主无图片失败回调，
+// 坏图暂无负缓存（markFailed 未接），见 share.createCoverGate。
+const vpCoverGate=createCoverGate({})
+let tabSwitchStartedAt=0
+let tabSwitchLabel=''
 let capsMemo:SourceCaps|null=null
 let capsMemoRoute=''
 let egressRoute=''
@@ -117,27 +272,36 @@ const VP_TRACK:any={light:'#E9E9EE',dark:'#2C2C30'}
 // 异步动作（详情/播放/缓存）回包前像没点中；改 borderless 借系统按下变暗
 // 即时反馈，版式/配色不变（行按钮原已 borderless，真机无恙）。标签栈加
 // contentShape="rect"：透明区/Spacer/字形间隙在宿主上默认不命中（小唱片
-// × 真机失效同因），补上后整框可点；小图标钮给 28~32 定框扩命中，字形不变。
+// × 真机失效同因），补上后整框可点；独立小图标钮给 44 定框扩命中（HIG），字形不变。
+// 无障碍口径（HIG/VoiceOver）：纯图标/符号钮必须给 accessibilityLabel，
+// 选中态除颜色外给 isSelected trait，区块标题给 heading 层级，进度给
+// label+value，装饰图标/封面 accessibilityHidden 免得朗读文件名/符号名。
+// 只用宿主 3.2.1 已文档化的 label/hint/value/hidden/traits/heading，
+// 不用更新宿主才有的 accessibilityAction/rotor（旧宿主不实现）。
+// 字号口径：能等尺寸映射的固定字号已改语义字号（11 caption2/12 caption/
+// 13 footnote/15 subheadline/16 callout/17 body/20 title3，默认档尺寸不变、
+// 随系统动态字体缩放）；19 标题/14 行内/10 小唱片标签无等尺寸语义档，
+// 改档会动已确认版式，暂保留固定值（见审计报告）。
 // 区块标题层级：标题 + 可选副标题 + 右侧计数，与音乐 SectionHeader 同规格。
 function VpHead(props:any){
 return <HStack spacing={8}>
 <VStack alignment="leading" spacing={2}>
-<Text font={19} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{props.title}</Text>
-{props.subtitle?<Text font={12} foregroundStyle={VP_SECONDARY}>{props.subtitle}</Text>:null}
+<Text font={19} fontWeight="bold" foregroundStyle={VP_PRIMARY} accessibilityHeading="h2">{props.title}</Text>
+{props.subtitle?<Text font="caption" foregroundStyle={VP_SECONDARY}>{props.subtitle}</Text>:null}
 </VStack>
 <Spacer/>
-{props.right?<Text font={12} foregroundStyle={VP_SECONDARY}>{props.right}</Text>:null}
+{props.right?<Text font="caption" foregroundStyle={VP_SECONDARY}>{props.right}</Text>:null}
 </HStack>
 }
 // 空状态行动按钮自绘居中胶囊：宿主 Button 的 title+systemImage+borderedProminent
 // 会预留图标位把文字挤偏（真机「去搜索」文字不居中），改 plain + HStack 双 Spacer
-// 让图标+文字整体居中；定宽 168、高 40 与网盘 ActionButton 同规格，全仓统一高度。
+// 让图标+文字整体居中；定宽 168、高 44（HIG 最小触控高）与网盘 ActionButton 同规格。
 function VpActionButton(props:any){
-return <Button buttonStyle="borderless" action={vpGuarded(props.action)}>
-<HStack alignment="center" spacing={6} frame={{width:168,height:40}} contentShape="rect" background={{style:VP_ACCENT,shape:{type:'rect',cornerRadius:999}} as any}>
+return <Button buttonStyle="borderless" accessibilityLabel={props.title} action={vpGuarded(props.action)}>
+<HStack alignment="center" spacing={6} frame={{width:168,height:44}} contentShape="rect" background={{style:VP_ACCENT,shape:{type:'rect',cornerRadius:999}} as any}>
 <Spacer/>
 {props.icon?<Image systemName={props.icon} foregroundStyle="#FFFFFF"/>:null}
-<Text font={15} fontWeight="semibold" foregroundStyle="#FFFFFF" lineLimit={1}>{props.title}</Text>
+<Text font="subheadline" fontWeight="semibold" foregroundStyle="#FFFFFF" lineLimit={1}>{props.title}</Text>
 <Spacer/>
 </HStack>
 </Button>
@@ -147,10 +311,10 @@ return <Button buttonStyle="borderless" action={vpGuarded(props.action)}>
 function VpEmpty(props:any){
 return <VStack alignment="leading" spacing={10} padding={16} glassEffect={{type:'rect',cornerRadius:20} as any}>
 <HStack spacing={8}>
-<Image systemName={props.icon} foregroundStyle={VP_ACCENT}/>
-<Text font={17} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{props.title}</Text>
+<Image systemName={props.icon} foregroundStyle={VP_ACCENT} accessibilityHidden={true}/>
+<Text font="body" fontWeight="bold" foregroundStyle={VP_PRIMARY} accessibilityHeading="h3">{props.title}</Text>
 </HStack>
-{props.desc?<Text font={13} foregroundStyle={VP_SECONDARY}>{props.desc}</Text>:null}
+{props.desc?<Text font="footnote" foregroundStyle={VP_SECONDARY}>{props.desc}</Text>:null}
 {props.actionTitle?<VpActionButton title={props.actionTitle} icon={props.actionIcon} action={props.action}/>:null}
 </VStack>
 }
@@ -161,32 +325,43 @@ if(!props.text)return null
 const color=props.color??VP_SECONDARY
 return <HStack alignment="top" spacing={8}>
 {props.busy?<ProgressView progressViewStyle="circular"/>:<Image systemName={props.icon??'info.circle'} foregroundStyle={color}/>}
-<Text font={13} foregroundStyle={color}>{props.text}</Text>
+<Text font="footnote" foregroundStyle={color}>{props.text}</Text>
 <Spacer/>
-{props.onClose?<Button buttonStyle="borderless" action={props.onClose}><Image systemName="xmark.circle.fill" foregroundStyle={VP_SECONDARY} frame={{width:32,height:32}} contentShape="rect"/></Button>:null}
+{props.onClose?<Button buttonStyle="borderless" accessibilityLabel="关闭提示" action={props.onClose}><Image systemName="xmark.circle.fill" foregroundStyle={VP_SECONDARY} frame={{width:44,height:44}} contentShape="rect" accessibilityHidden={true}/></Button>:null}
 </HStack>
 }
 // 胶囊搜索框：放大镜 + 输入 + 一键清除，与音乐搜索页同款。
 function VpSearch(props:any){
-return <HStack spacing={8} padding={{horizontal:14,vertical:10}} glassEffect={{type:'rect',cornerRadius:999} as any}>
-<Image systemName="magnifyingglass" foregroundStyle={VP_SECONDARY}/>
+return <HStack spacing={8} padding={{horizontal:16,vertical:0}} frame={{height:44}} glassEffect={{type:'rect',cornerRadius:999} as any}>
+<Image systemName="magnifyingglass" foregroundStyle={VP_SECONDARY} accessibilityHidden={true}/>
 <TextField title={props.title} value={props.value} onChanged={props.onChanged}/>
-{props.value?<Button buttonStyle="borderless" action={props.onClear}><Image systemName="xmark.circle.fill" foregroundStyle={VP_SECONDARY} frame={{width:28,height:28}} contentShape="rect"/></Button>:null}
+{props.value?<Button buttonStyle="borderless" accessibilityLabel="清除搜索内容" action={props.onClear}><Image systemName="xmark.circle.fill" foregroundStyle={VP_SECONDARY} frame={{width:44,height:44}} contentShape="rect" accessibilityHidden={true}/></Button>:null}
 </HStack>
 }
 // 提示语气：完成类（已…/通过/完成）绿勾，其余橙色提醒；失败类已走红色错误行。
 function vpNoticeTone(t:string):string{
-return /^(已|自检通过|源文件检查通过|去重完成|导入完成|备份|分享)/.test(String(t??''))?'systemGreen':'systemOrange'
+return /^(已|自检通过|源文件检查通过|去重完成|导入完成|备份)/.test(String(t??''))?'systemGreen':'systemOrange'
 }
 // 筛选胶囊：选中态主色加粗 + 勾，未选中灰字（仿音乐 Chip）。
-// 自绘图标+文字（不用宿主 title+systemImage，防文字偏心），定高 40
-// 有无图标同高，与行动按钮同高（见 VpActionButton）；36 太矮易点偏，整框命中。
+// 自绘图标+文字（不用宿主 title+systemImage，防文字偏心），定高 44
+// 有无图标同高，与行动按钮/音乐 Chip 同高（见 VpActionButton）；整框命中。
 function VpChip(props:any){
-return <Button buttonStyle="borderless" action={vpGuarded(props.action)}>
-<HStack alignment="center" spacing={5} padding={{horizontal:13,vertical:0}} frame={{height:40}} contentShape="rect" glassEffect={{type:'rect',cornerRadius:999} as any}>
+return <Button buttonStyle="borderless" accessibilityLabel={props.title} accessibilityAddTraits={props.selected?'isSelected':undefined} action={vpGuarded(props.action)}>
+<HStack alignment="center" spacing={6} padding={{horizontal:12,vertical:0}} frame={{height:44}} contentShape="rect" glassEffect={{type:'rect',cornerRadius:999} as any}>
 {props.icon?<Image systemName={props.icon} foregroundStyle={props.selected?VP_ACCENT:VP_SECONDARY}/>:null}
-<Text font={13} fontWeight={props.selected?'bold':'regular'} foregroundStyle={props.selected?VP_ACCENT:VP_PRIMARY}>{(props.selected?'✓ ':'')+props.title}</Text>
+<Text font="footnote" fontWeight={props.selected?'bold':'regular'} foregroundStyle={props.selected?VP_ACCENT:VP_PRIMARY}>{(props.selected?'✓ ':'')+props.title}</Text>
 </HStack>
+</Button>
+}
+// 播放器下方操作排纯图标钮：文字钮在窄屏换行成竖排（上一集/换源 24），
+// 改等宽 44 圆钮只留图标，含义走 accessibilityLabel；选中态主色填充。
+function VpIconButton(props:any){
+const bg=props.selected?VP_ACCENT:VP_TRACK
+const fg=props.disabled?VP_SECONDARY:(props.selected?'#FFFFFF':VP_ACCENT)
+return <Button buttonStyle="borderless" accessibilityLabel={props.label} accessibilityAddTraits={props.selected?'isSelected':undefined} disabled={props.disabled} action={vpGuarded(props.action)}>
+<VStack frame={{width:44,height:44}} contentShape="rect" background={{style:bg,shape:{type:'rect',cornerRadius:999}} as any}>
+<Image systemName={props.icon} foregroundStyle={fg} frame={{width:20,height:20}} accessibilityHidden={true}/>
+</VStack>
 </Button>
 }
 // 直播分类网格胶囊：分类全部直接显示（不横滑收敛），手机 2 列宽胶囊，
@@ -195,13 +370,25 @@ return <Button buttonStyle="borderless" action={vpGuarded(props.action)}>
 function VpGroupChip(props:any){
 const name=String(props.title)
 const fs=name.length>16?11:name.length>10?12:14
-return <Button buttonStyle="borderless" action={vpGuarded(props.action)}>
-<HStack alignment="center" spacing={6} padding={{horizontal:14,vertical:0}} frame={{width:props.width,height:48}} contentShape="rect" background={{style:props.selected?VP_ACCENT:VP_TRACK,shape:{type:'rect',cornerRadius:999}} as any}>
+return <Button buttonStyle="borderless" accessibilityLabel={name+'，'+String(props.count)+'个频道'} accessibilityAddTraits={props.selected?'isSelected':undefined} action={vpGuarded(props.action)}>
+<HStack alignment="center" spacing={6} padding={{horizontal:16,vertical:0}} frame={{width:props.width,height:48}} contentShape="rect" background={{style:props.selected?VP_ACCENT:VP_TRACK,shape:{type:'rect',cornerRadius:999}} as any}>
 <Text font={fs} fontWeight={props.selected?'bold':'regular'} foregroundStyle={props.selected?'#FFFFFF':VP_PRIMARY} lineLimit={2}>{name}</Text>
 <Spacer/>
-<Text font={11} foregroundStyle={props.selected?'#FFFFFF':VP_SECONDARY} lineLimit={1}>{String(props.count)}</Text>
+<Text font="caption2" foregroundStyle={props.selected?'#FFFFFF':VP_SECONDARY} lineLimit={1}>{String(props.count)}</Text>
 </HStack>
 </Button>
+}
+// 翻页条全仓统一：上一页靠左、下一页靠右、页码居中，间距 8、页码次要色、
+// 两钮定高 44（HIG 最小触控高，与共享按钮/胶囊同口径）；
+// 各列表（源库/选源/结果/选集/直播/源站）只传标签与禁用态，不再各写一套。
+function VpPager(props:any){
+return <HStack spacing={8}>
+<Button title="上一页" buttonStyle="bordered" controlSize="small" frame={{height:44}} disabled={props.prevDisabled} action={props.onPrev}/>
+<Spacer/>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{props.label}</Text>
+<Spacer/>
+<Button title="下一页" buttonStyle="bordered" controlSize="small" frame={{height:44}} disabled={props.nextDisabled} action={props.onNext}/>
+</HStack>
 }
 // 确定进度：转圈 + 标签 + 百分比 + 主色填充条。宿主 ProgressView 只验证过
 // circular，百分比条自绘（定宽轨道 + 填充），宽度按设备宽封顶防 iPad 拉过头。
@@ -209,16 +396,16 @@ function VpProgress(props:any){
 const pct=Math.max(0,Math.min(100,Number(props.pct??0)))
 const w=Math.max(160,Math.min(deviceWidth(),760)-72)
 const fill=pct>0?Math.max(8,Math.round(w*pct/100)):0
-return <VStack alignment="leading" spacing={6}>
+return <VStack alignment="leading" spacing={6} accessibilityElement="combine" accessibilityLabel={props.label} accessibilityValue={String(Math.round(pct))+'%'}>
 <HStack spacing={8}>
 <ProgressView progressViewStyle="circular"/>
-<Text font={13} foregroundStyle={VP_PRIMARY}>{props.label}</Text>
+<Text font="footnote" foregroundStyle={VP_PRIMARY}>{props.label}</Text>
 <Spacer/>
-<Text font={13} fontWeight="bold" foregroundStyle={VP_ACCENT}>{String(Math.round(pct))+'%'}</Text>
+<Text font="footnote" fontWeight="bold" foregroundStyle={VP_ACCENT}>{String(Math.round(pct))+'%'}</Text>
 </HStack>
 <ZStack alignment="leading">
-<VStack frame={{width:w,height:6}} background={{style:VP_TRACK,shape:{type:'rect',cornerRadius:999}} as any}><Text font={1} opacity={0}>.</Text></VStack>
-{fill>0?<VStack frame={{width:fill,height:6}} background={{style:VP_ACCENT,shape:{type:'rect',cornerRadius:999}} as any}><Text font={1} opacity={0}>.</Text></VStack>:null}
+<VStack frame={{width:w,height:6}} background={{style:VP_TRACK,shape:{type:'rect',cornerRadius:999}} as any}><Text font={1} opacity={0} accessibilityHidden={true}>.</Text></VStack>
+{fill>0?<VStack frame={{width:fill,height:6}} background={{style:VP_ACCENT,shape:{type:'rect',cornerRadius:999}} as any}><Text font={1} opacity={0} accessibilityHidden={true}>.</Text></VStack>:null}
 </ZStack>
 </VStack>
 }
@@ -227,7 +414,7 @@ return <VStack alignment="leading" spacing={6}>
 // 慢源第一次加载 .py 本身就要 2~4 秒，5 秒往往连详情页都没打开；
 // 真报错时把「当前用的是哪个源」写清楚，比让用户干等有用。
 const DETAIL_TIMEOUT=12000   // 详情：12 秒还没回 → 先提示仍在等待
-const DETAIL_GIVEUP=30000    // 详情：30 秒还没回 → 才算失败（慢源兜底）
+const DETAIL_GIVEUP=45000    // 详情：45 秒还没回 → 才算失败（须覆盖 bridge 首次调用 40s 预算+排队）
 const PLAY_SOFT=12000        // 播放：12 秒还没起播 → 先提示缓冲较慢
 const PLAY_TIMEOUT=20000     // 播放：20 秒还没起播 → 报播放超时
 // 给 Promise 加超时。超时抛的错误带 raw（原始文案），界面直接显示 raw，
@@ -441,7 +628,7 @@ const LOG_KEEP=8000
 // 屏幕上只显示「关键信息」：导入、清理、搜索结论、失败原因、协议异常、报错。
 // 批次明细（每批多少源/通几个）、耗时构成这类细节不上屏 —— 它们照常写进文件，
 // 导出就能完整看到。判据收在这一处，改这里即可，不必去几十个调用点加参数。
-const KEY_LOG=/^(直播|合集导入|上次运行|Documents 目录|源目录里|已恢复|已把 |源文件缺失|启动清理|升级迁移|已自动重置|导入完成|链接导入|分享源库|已彻底删除|已清空源库|清理重复源|清理坏源|全源搜索|内容判重|不可搜 |失败原因 TOP|仍有 |自检|源文件自检|已重置|播放失败|同步未完成|日志已导出|运行日志视图已清空|错误)/
+const KEY_LOG=/^(直播|合集导入|上次运行|Documents 目录|源目录里|已恢复|已把 |源文件缺失|启动清理|升级迁移|已自动重置|导入完成|链接导入|视频备份|已彻底删除|已清空源库|清理重复源|清理坏源|全源搜索|内容判重|不可搜 |失败原因 TOP|仍有 |自检|源文件自检|已重置|播放失败|同步未完成|日志已导出|运行日志视图已清空|错误)/
 let LOG_TEXT=''
 let logBuf:string[]=[]
 let logTimer:any=null
@@ -459,7 +646,7 @@ function logFilePath():string{return Path.join(logDirNow(),'diag.log')}
 // 1.0.5 起数据目录统一 Documents/VPlayer。旧目录有两个（由新到旧）：
 // Documents/VideoHub-Demo（1.0.4 及以前）、Documents/VideoHub（更早）。
 // 启动时（读日志/初始化源目录之前）把两个旧目录逐文件并入新目录：
-// sources/livetv/live/share/logs/net_policy.json/保活素材全部在内。
+// sources/livetv/live/share（备份）/logs/net_policy.json/保活素材全部在内。
 // 决策在 migrate.ts 纯层：新目录不存在/为空则整体搬；两边都有以新目录
 // 为准、旧的只补缺不覆盖，logs/diag.log 撞名则旧历史拼前面；补完清理
 // 旧目录。标记用 vpDirMigrated/vpDirMigrating；旧标记 vhDirMigrated 只
@@ -603,7 +790,7 @@ return '升级迁移：旧目录有 '+String(failed)+' 个文件没迁成（已�
 Storage.set('vpDirMigrated',true)
 Storage.set('vpDirMigrating',false)
 try{Storage.remove('vhDirMigrated');Storage.remove('vhDirMigrating')}catch(e){}
-return '升级迁移：已把旧目录 '+doneNames.join('、')+' 并入 Documents/'+NEW_APP_DIR+'（搬移/合并 '+String(moved)+' 个文件），源库/日志/分享文件都在新目录'
+return '升级迁移：已把旧目录 '+doneNames.join('、')+' 并入 Documents/'+NEW_APP_DIR+'（搬移/合并 '+String(moved)+' 个文件），源库/日志/备份文件都在新目录'
 }catch(e){
 dirMigrationIncomplete=true
 return '升级迁移失败：'+String(e).slice(0,120)+'；旧目录保留原样，下次启动重试'
@@ -622,8 +809,14 @@ LOG_TEXT=String((await FileManager.readAsString(logFilePath()))??'')
 }
 }catch(e){LOG_TEXT=''}
 }
-async function flushLog():Promise<void>{
-if(logFlushing||!logBuf.length)return
+let logFlushPromise:Promise<void>|null=null
+function flushLog():Promise<void>{
+if(logFlushPromise)return logFlushPromise
+if(!logBuf.length)return Promise.resolve()
+logFlushPromise=flushLogOnce().finally(()=>{logFlushPromise=null})
+return logFlushPromise
+}
+async function flushLogOnce():Promise<void>{
 logFlushing=true
 try{
 await FileManager.createDirectory(logDirNow(),true)
@@ -633,8 +826,10 @@ while(logBuf.length){
 const batch=logBuf
 logBuf=[]
 LOG_TEXT=(LOG_TEXT?LOG_TEXT+'\n':'')+batch.join('\n')
+if(LOG_TEXT.length>LOG_KEEP*40){
 const arr=LOG_TEXT.split('\n')
 if(arr.length>LOG_KEEP)LOG_TEXT=arr.slice(arr.length-LOG_KEEP).join('\n')
+}
 await FileManager.writeAsString(logFilePath(),LOG_TEXT)
 }
 }catch(e){}
@@ -685,6 +880,7 @@ return 'auto'
 // 而 App 每次搜索进度都会重渲染。ui 状态回流给 App 显示在搜索进度行下方。
 const pipCtl={
 want:false,
+closed:false,
 ui:'none' as KeeperUiState,
 reopenAt:0,
 listeners:new Set<()=>void>(),
@@ -693,6 +889,18 @@ setUi(v:KeeperUiState){if(this.ui!==v){this.ui=v;this.emit()}},
  // 用户在状态行点「重新开启小窗」：want 没变，靠时间戳把这次意图传给小窗视图。
 reopen(){this.reopenAt=Date.now();this.emit()},
 emit(){this.listeners.forEach(f=>{try{f()}catch(e){}})},
+}
+// 关闭脚本时释放保活：小窗走 pipCtl 停，音频保活只在真的开着/可能迟到
+// 成功时才碰 BackgroundKeeper（被拒冷却期一次都别碰，免得关脚本弹升级提示）。
+function stopKeeperForExit(){
+const wasMode=keeperMode
+keeperOn=false;keeperMode='none'
+// 只落 closed 闩阻止保活再拉起；want 快照留给 shutdown handler 判读是否待命。
+pipCtl.closed=true
+if(shouldTouchBk({audioActive:wasMode==='audio',bkMaybeOn:keeperBkMaybeOn})){
+keeperBkMaybeOn=false
+try{void (globalThis as any).BackgroundKeeper?.stopKeepAlive?.()}catch(e){}
+}
 }
 // 当前播放集标签按所在线路内计算：eps 是多线路汇总列表，
 // 直接对全量算标签会把第 1 集报成几百集。
@@ -706,13 +914,13 @@ return epLabels(inLine.map(e=>String(e.name??'')))[ord]??String(cur.name??'')
 // 源链接抽屉的解析计数提示只露 5 秒：它是一次性信息，长期挂在选集/首页顶部像报错。
 // 主界面小唱片浮标：旋转角度状态关在自己组件里。以前角度 state 在 App 根部、
 // 50ms 一次 setState，等于全源搜索时整棵树（结果列表+音乐视图）20 次/秒重渲染，
-// 这是「放音乐+全源搜索明显卡顿」的主因。隔离后旋转只重渲染这个小按钮，
-// 并降到 100ms 一帧（步长加倍，转速不变）。
+// 这是「放音乐+全源搜索明显卡顿」的主因。隔离后旋转只重渲染这个小按钮；帧间隔 200ms、步长同步加倍，转速不变，
+// 重渲染次数减半（小唱片在其它模块常驻，省的是整机帧预算）。
 function MusicFloatButton(props:any){
 const [discAngle,setDiscAngle]=useState(0)
 useEffect(()=>{
 if(!props.playing)return
-const t=setInterval(()=>setDiscAngle((a:number)=>(a+6)%360),100)
+const t=setInterval(()=>setDiscAngle((a:number)=>(a+30)%360),500)
 return ()=>clearInterval(t)
 },[props.playing])
 const label=props.playing?'播放中':'已暂停'
@@ -726,20 +934,20 @@ const label=props.playing?'播放中':'已暂停'
 return (
 <VStack spacing={2} alignment="leading" frame={{width:98}} padding={{bottom:props.bottom}}>
 <ZStack alignment="topTrailing" frame={{width:98,height:68}}>
-<Button buttonStyle="borderless" action={props.action}>
+<Button buttonStyle="borderless" accessibilityLabel={props.playing?'暂停播放，播放中；连点两次打开播放器':'继续播放，已暂停；连点两次打开播放器'} action={props.action}>
 <HStack alignment="center" spacing={0} frame={{width:98,height:68}} contentShape="rect"><VStack frame={{width:16,height:68}}/>
 <VStack padding={3} background={{style:"#17171A",shape:{type:"rect",cornerRadius:999}} as any} rotationEffect={discAngle}>
-{props.img?<Image imageUrl={props.img} resizable scaleToFill frame={{width:46,height:46}} clipShape="circle" placeholder={<Image systemName="music.note" foregroundStyle="white" frame={{width:46,height:46}}/>}/>:<Image systemName="music.note" foregroundStyle="white" frame={{width:46,height:46}}/>}
+{props.img&&vpCoverGate.shouldLoad(props.img)?<Image imageUrl={coverThumbUrl(props.img,92)} resizable scaleToFill frame={{width:46,height:46}} clipShape="circle" placeholder={<Image systemName="music.note" foregroundStyle="white" frame={{width:46,height:46}}/>}/>:<Image systemName="music.note" foregroundStyle="white" frame={{width:46,height:46}}/>}
 </VStack>
 <Spacer/></HStack>
 </Button>
-<Button buttonStyle="borderless" action={props.onClose}>
-<VStack frame={{width:32,height:32}} contentShape="rect" background={{style:"rgba(255,255,255,0.01)",shape:{type:"rect",cornerRadius:999}} as any}>
+<Button buttonStyle="borderless" accessibilityLabel="退出音乐播放" action={props.onClose}>
+<VStack frame={{width:44,height:44}} contentShape="rect" background={{style:"rgba(255,255,255,0.01)",shape:{type:"rect",cornerRadius:999}} as any}>
 <Image systemName="xmark" foregroundStyle="#111111" frame={{width:14,height:14}}/>
 </VStack>
 </Button>
 </ZStack>
-<Text font={10} foregroundStyle="systemGray" frame={{width:84}} multilineTextAlignment="center">{label}</Text>
+<Text font={10} foregroundStyle={VP_SECONDARY} frame={{width:84}} multilineTextAlignment="center">{label}</Text>
 </VStack>
 )
 }
@@ -765,7 +973,7 @@ pipRef.current=(typeof ctor==='function'&&(typeof ctor.isSupported!=='function'|
 }catch(e){pipRef.current=null}
 }
 const pip=pipRef.current
-const st=useRef({ready:false,starting:false,running:false,userClosed:false,failed:false,restarts:0,lastStartAt:0,startedAt:0,assetPath:'',level:0 as InlineLevel,restartTimer:null as any}).current
+const st=useRef({ready:false,starting:false,running:false,userClosed:false,failed:false,restarts:0,lastStartAt:0,startedAt:0,assetPath:'',level:0 as InlineLevel,restartTimer:null as any,gen:0}).current
 function diag(t:string){try{pushDiagRef?.(t)}catch(e){}}
  // 终局失败标记：pipCtl.setUi 会 emit 回 onCtl，没有这个标记，
  // 「开启失败」的状态回流会立刻把小窗又拉起来，重启节制全部失效。
@@ -785,8 +993,8 @@ if(!ok){
 const b64=Path.join(dir,'keepalive.b64')
 await FileManager.writeAsString(b64,KEEPALIVE_MP4_B64)
 const payload=JSON.stringify({allowDirs:[dir],sourcePath:'',operation:'materializeKeepalive',args:[b64,mp4]})
-const r:any=await Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}})
-const line=String(r?.output??'').split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
+const output=await runHostPython(payload,30000,'保活素材')
+const line=output.split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
 const out=line?JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10)):null
 if(!out||out.ok!==true||Number(out.data?.size)!==KEEPALIVE_MP4_SIZE)throw new Error('素材落盘失败')
 try{Storage.set('vpKeepaliveAssetSize',KEEPALIVE_MP4_SIZE)}catch(e){}
@@ -805,10 +1013,11 @@ if(next===st.level)return false
 st.level=next;setLevel(next)
 diag('小窗保活：小尺寸内嵌视图拉不起，放大重试')
   // 等一帧让新尺寸的视图完成布局再拉小窗。
-setTimeout(()=>{if(pipCtl.want&&!st.running&&!st.userClosed)startPip(false)},600)
+setTimeout(()=>{if(pipCtl.want&&!st.running&&!st.userClosed&&!st.failed)startPip(true)},600)
 return true
 }
 function startPip(manual:boolean){
+if(pipCtl.closed||!pipCtl.want)return
 if(st.starting||st.running)return
 if(manual)st.failed=false
 clearRestartTimer()
@@ -844,7 +1053,7 @@ await ready
 if(loadError){markFailed();return}
 st.ready=true
 }
-if(!pipCtl.want)return
+if(!pipCtl.want||pipCtl.closed)return
 player.play()
 st.lastStartAt=Date.now()
 if(pip&&!manual){
@@ -852,7 +1061,7 @@ if(pip&&!manual){
      // 在切后台/熄屏时由系统自动进小窗。手动「重新开启」才立即呼出。
 if(st.level===0){st.level=1;setLevel(1)}
 pipCtl.setUi('pip-armed')
-diag('小窗保活已待命：切后台或熄屏时自动弹出小窗')
+diag('小窗保活已待命：切后台时显式启动小窗（layer 无自动 PiP）')
 }else if(pip){
 const ok=pip.start()
 if(!ok&&!escalate('refused')){
@@ -874,8 +1083,10 @@ diag('小窗保活开启失败：'+String(e).slice(0,80))
 })()
 }
 function stopPip(){
+st.gen++
 try{pip?.stop()}catch(e){}
 try{player.pause()}catch(e){}
+try{player.stop()}catch(e){}
 st.running=false;st.startedAt=0
 }
  // 启动自检（顺序很重要）：
@@ -888,6 +1099,7 @@ pip.onPossibleChanged=()=>{
 }
 pip.onStateChanged=(s:string)=>{
 if(s==='didStart'){
+if(!pipCtl.want||pipCtl.closed){try{pip.stop()}catch(e){}return}
 st.running=true;st.startedAt=Date.now();st.failed=false
 clearRestartTimer()
 pipCtl.setUi('pip')
@@ -921,7 +1133,7 @@ diag('小窗保活多次被系统停掉，已停止自动重启（切后台后�
 }else{
 st.restarts+=1
 clearRestartTimer()
-st.restartTimer=setTimeout(()=>{st.restartTimer=null;if(pipCtl.want&&!st.running&&!st.userClosed&&!st.failed)startPip(false)},delay)
+st.restartTimer=setTimeout(()=>{st.restartTimer=null;if(pipCtl.want&&!st.running&&!st.userClosed&&!st.failed)startPip(true)},delay)
 }
 }
 }
@@ -944,13 +1156,35 @@ pipCtl.setUi('none')
 }
 }
 pipCtl.listeners.add(onCtl)
+ // layer 模式忽略 canStart...AutomaticallyFromInline（官方文档），待命不会
+ // 自动进小窗；切 inactive/background 时显式 start，这才是确定路径。
+let sceneListener:any=null
+try{
+const ae=(globalThis as any).AppEvents
+if(ae&&ae.scenePhase&&typeof ae.scenePhase.addListener==='function'){
+sceneListener=(phase:string)=>{if((phase==='inactive'||phase==='background')&&pipCtl.want&&!pipCtl.closed&&!st.running&&!st.userClosed&&!st.failed)startPip(true)}
+ae.scenePhase.addListener(sceneListener)
+}
+}catch(e){}
+// 关闭脚本时同步停保活小窗：卸载清理在 Script.exit 时不保证执行。
+// 稳定流畅版：小窗关闭不再等待收窗信号，同步停播释放，退出不卡顿。
+// 原生小窗窗口残留为已知宿主限制，不再以等待换取不确定的收窗。
+const unregisterShutdown=registerVpShutdown(()=>{
+clearRestartTimer()
+pipCtl.closed=true;pipCtl.want=false
+stopPip()
+try{pip?.dispose()}catch(e){}
+try{player.dispose()}catch(e){}
+})
   // 慢速看门狗：保活期间每 5 秒确认视频还在播（被系统暂停就续上），
   // 不做 SideInstaller 那种 500ms 轮询。用户关掉小窗后不再打扰。
 const timer=setInterval(()=>{
-if(pipCtl.want&&!st.userClosed){try{player.play()}catch(e){}}
+if(pipCtl.want&&!pipCtl.closed&&!st.userClosed){try{player.play()}catch(e){}}
 },5000)
 return ()=>{
+unregisterShutdown()
 pipCtl.listeners.delete(onCtl)
+try{const ae=(globalThis as any).AppEvents;if(sceneListener&&ae&&ae.scenePhase&&typeof ae.scenePhase.removeListener==='function')ae.scenePhase.removeListener(sceneListener)}catch(e){}
 clearInterval(timer)
 clearRestartTimer()
 try{pip?.dispose()}catch(e){}
@@ -988,15 +1222,15 @@ return <List navigationTitle="VPlayer" navigationBarTitleDisplayMode="inline">
 <VpHead title="欢迎使用 VPlayer" subtitle="选择一个模块进入，也可以点下方模块栏直接进入"/>
 </Section>
 <Section>
-{WELCOME_MODULES.map(m=><Button key={m.value} buttonStyle="borderless" action={vpGuarded(()=>props.onOpenModule(m.value))}>
+{WELCOME_MODULES.map(m=><Button key={m.value} buttonStyle="borderless" accessibilityLabel={m.title+'，'+m.desc} action={vpGuarded(()=>props.onOpenModule(m.value))}>
 <HStack spacing={12} contentShape="rect">
-<Image systemName={m.icon} foregroundStyle={VP_ACCENT} frame={{width:28,height:28}}/>
+<Image systemName={m.icon} foregroundStyle={VP_ACCENT} frame={{width:28,height:28}} accessibilityHidden={true}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={17} fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{m.title}</Text>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{m.desc}</Text>
+<Text font="body" fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{m.title}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{m.desc}</Text>
 </VStack>
 <Spacer/>
-<Text font="caption" foregroundStyle="systemGray">{'›'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY} accessibilityHidden={true}>{'›'}</Text>
 </HStack>
 </Button>)}
 </Section>
@@ -1006,12 +1240,13 @@ return <List navigationTitle="VPlayer" navigationBarTitleDisplayMode="inline">
 // 再次点开脚本走 Script.onResume 重新呈现（见文件末尾 run）。
 let scriptMinimized=false
 let scriptPresenting=false
+let scriptClosing=false
 // 还原代次：最小化还原后递增并通知 App。真机出现还原后左滑关闭延迟/不关闭——
 // 旧呈现的手势/dismiss 可能还挂在已最小化的那一层上，App 靠代次变化重挂欢迎页
 // 手势（key 变化）并换新 dismiss 闭包，关闭走 closeScript 带重试兜底。
 let scriptResumeEpoch=0
 const scriptResumeListeners=new Set<()=>void>()
-function minimizeScript(){scriptMinimized=true;try{(Script as any).minimize()}catch(e){scriptMinimized=false}}
+function minimizeScript(){if(scriptClosing)return;scriptMinimized=true;try{(Script as any).minimize()}catch(e){scriptMinimized=false}}
 function App(){
 const dismiss=Navigation.useDismiss()
 const [resumeEpoch,setResumeEpoch]=useState(scriptResumeEpoch)
@@ -1025,17 +1260,19 @@ return ()=>{scriptResumeListeners.delete(onResume)}
 // 呈现层若还在且未最小化，直接 Script.exit() 退出脚本兜底（宿主退出 API，
 // 官方生命周期文档：页面关闭后调用 Script.exit）。全程记诊断日志，
 // 下次真机可从日志判读手势是否触发、dismiss 是否生效、是否走 exit 兜底。
-const closingRef=useRef(false)
 function closeScript(){
-if(closingRef.current){try{pushDiagRef?.('关闭脚本：已在关闭中，忽略重复触发')}catch(e){}return}
-closingRef.current=true
+if(scriptClosing){try{pushDiagRef?.('关闭脚本：已在关闭中，忽略重复触发')}catch(e){}return}
+scriptClosing=true
+// 同步停全部播放器再关呈现层，不等待小窗收窗信号，退出不卡顿。
+// 原生小窗窗口残留为已知宿主限制。最小化不走这里，播放保留。
+try{pushDiagRef?.('关闭脚本：同步停播放器（清理 '+String(runVpShutdown())+' 处）')}catch(e){}
+stopKeeperForExit()
 try{pushDiagRef?.('关闭脚本：触发 dismiss（presenting='+String(scriptPresenting)+' minimized='+String(scriptMinimized)+' resumeEpoch='+String(scriptResumeEpoch)+'）')}catch(e){}
 try{dismiss()}catch(e){try{pushDiagRef?.('关闭脚本：dismiss 抛错 '+String((e as any)?.message??e))}catch(_){}}
 setTimeout(()=>{if(scriptPresenting&&!scriptMinimized){
 try{pushDiagRef?.('关闭脚本：dismiss 后呈现层仍在，Script.exit() 兜底退出')}catch(e){}
 try{Script.exit()}catch(e){try{pushDiagRef?.('关闭脚本：Script.exit 抛错 '+String((e as any)?.message??e))}catch(_){}}
 }},500)
-setTimeout(()=>{closingRef.current=false},1500)
 }
 // 欢迎页手势回调：触发即记诊断，区分「手势没触发」与「触发了关不掉」。
 function welcomeSwipeDown(){try{pushDiagRef?.('欢迎页手势：下滑触发，最小化脚本')}catch(e){}minimizeScript()}
@@ -1044,31 +1281,38 @@ function welcomeSwipeDown(){try{pushDiagRef?.('欢迎页手势：下滑触发，
 // 才在 presenting&&!minimized 时 exit，还原后标志与呈现层时序对不上
 // 就延迟/不关闭（真机两轮未修复）。exit 抛错才退回 closeScript。
 function welcomeSwipeLeft(){
-try{pushDiagRef?.('欢迎页手势：左滑触发，直接 Script.exit() 关闭脚本')}catch(e){}
-try{Script.exit()}catch(e){try{pushDiagRef?.('欢迎页手势：Script.exit 抛错，退回 dismiss '+String((e as any)?.message??e))}catch(_){}closeScript()}
+try{pushDiagRef?.('欢迎页手势：左滑触发，走统一关闭路径')}catch(e){}
+closeScript()
 }
  // Scripting 的 Storage.get() 返回的对象会被运行时冻结（readonly），
  // 直接对它做 push/delete/赋值会抛「Attempted to assign to readonly property」。
  // 统一深拷贝成普通 JS 对象。
 function thaw<T>(v:T):T{try{return v==null?v:JSON.parse(JSON.stringify(v))}catch(e){return v}}
-const storedHttp=thaw(Storage.get<{ua?:string,referer?:string,proxyUrl?:string,proxyMode?:string}>('http')??{})
+// 启动快照只读一次：此前每渲染重读 Storage 并 thaw 深拷贝（含全源结果），切 tab 也付费。
+const bootSnapRef=useRef<any>(null)
+if(!bootSnapRef.current)bootSnapRef.current={http:thaw(Storage.get('http')??{}),demo:demoGone(),sources:thaw(Storage.get('sources')??[]),boot:gsLatest(),pins:pinList(),history:thaw(Storage.get('history')??[]),searchHist:thaw(Storage.get('vpSearchHistory')??[]),follow:thaw(Storage.get('vpFollow')??[]),scope:String(Storage.get('vpScope')??'quality')}
+const storedHttp=bootSnapRef.current.http
  // builtIn 是 bridge 模块级对象，Scripting 会把它标成只读；
  // 放进 state / Storage 前先拷一份普通对象，避免后续写入触发 readonly。
 const bi:Source={file:builtIn.file,name:builtIn.name}
  // 示例源一旦被用户删除就禁止被任何路径调用（demoGone 标记，见下方定义）：
  // 初始状态就不能再把它塞回源库或当当前源，否则启动自检完成前点搜索/测试
  // 就会调到已删的 demo.py 并把报错甩到界面上。
-const demoDeletedAtBoot=demoGone()
-const storedSourcesAtBoot=thaw(Storage.get<Source[]>('sources')??[]).filter(x=>x&&x.file&&x.file!==bi.file)
+const demoDeletedAtBoot=bootSnapRef.current.demo
+const storedSourcesAtBoot=(bootSnapRef.current.sources as Source[]).filter(x=>x&&x.file&&x.file!==bi.file)
 const firstUsableAtBoot=storedSourcesAtBoot[0]??bi
  // Scripting 被系统回收后重跑脚本时，10 分钟内的全源结果直接摆回来：
  // 「结果不要因为重启就被关掉」，这也正是短时记忆存在的意义。
-const boot=gsLatest()
+const boot=bootSnapRef.current.boot
 const bootKey=boot?String(boot.title??'').replace(/^全源搜索：/,''):''
  // 输入框保持空白、启动仍停「首页」：恢复的是结果，不是「替用户又搜了一次」。
  // 想看就点「结果」段；想复用就在输入框敲同一个关键词再点全源搜索（秒回，不跑源）。
  // 置顶源（多选，顺序即优先级）：一次读进 state，渲染排序直接用它，避免每次渲染读 Storage。
-const [pins,setPins]=useState<string[]>(pinList())
+// —— 状态分仓（逻辑分区，不拆文件）：源库仓（pins/sources/siteMap）只服务视频模块，
+// 搜索仓（query/items/结果翻页）在其后，导航仓（drawer/子 tab）决定构造哪个模块，
+// 诊断仓（diagLog）只在设置页上屏，直播仓在下方直播段；跨仓只经函数/信号，
+// 不在渲染期互相读对方的派生列表（隐藏仓不做过滤/排序/视图构造，见下方视图区）。 ——
+const [pins,setPins]=useState<string[]>(bootSnapRef.current.pins)
 const [sources,setSources]=useState<Source[]>(demoDeletedAtBoot?storedSourcesAtBoot:[bi,...storedSourcesAtBoot])
 const [source,setSource]=useState<Source>(demoDeletedAtBoot?firstUsableAtBoot:bi)
  // 源站链接：导入落库后自动从源正文解析（extract.ts），源库列表标域名、过滤可按域名搜。
@@ -1080,7 +1324,8 @@ const files=sources.filter(s=>s.file!==bi.file).map(s=>s.file)
 const sig=files.join('|')
 if(sig===siteSigRef.current)return
 let cancelled=false
-void (async()=>{
+// 防抖：导入每批 setSources 都触发全量读正文算指纹，延后到源表稳定再跑。
+const siteTimer=setTimeout(()=>{void (async()=>{
 let cache:Record<string,any>={}
 try{cache=thaw(Storage.get('vpSourceSites2')??{})}catch(e){}
 const out:Record<string,SourceSite>={}
@@ -1114,8 +1359,8 @@ const missing=sources.filter(x=>x.file!==bi.file&&!out[x.file])
 if(missing.length)pushDiag('源站链接未解析：'+missing.slice(0,10).map(x=>x.name+'（'+x.file.split('.').pop()+'）').join('、')+(missing.length>10?' 等 '+String(missing.length)+' 个':''))
 }
 }
-})()
-return ()=>{cancelled=true}
+})()},800)
+return ()=>{cancelled=true;clearTimeout(siteTimer)}
 },[sources])
  // 详情/播放所使用的源：与「当前源」分开。全源结果可能来自任意源，
  // 点开时详情切到该源，但返回浏览仍用用户原本选的源，上下文不打乱。
@@ -1124,7 +1369,7 @@ const [stage,setStage]=useState<Stage>('home')
 const [history,setHistory]=useState<Stage[]>([])
 const [query,setQuery]=useState('')
 const [title,setTitle]=useState(boot?String(boot.title??''):'首页推荐')
-const [items,setItems]=useState<any[]>(boot?thaw(boot.items):[])
+const [items,setItems]=useState<any[]>(boot?boot.items:[])
  // 结果第几页（只在全源结果用，本地切片；单源结果走源侧翻页）。
  // 一次只渲染一页，几百部全渲染时每次按键重建整棵树，卡顿就出在这。
 const [resPage,setResPage]=useState(1)
@@ -1132,7 +1377,7 @@ const [resPage,setResPage]=useState(1)
 const [resFilter,setResFilter]=useState('')
  // 换一批列表就回到第 1 页：翻页/搜索后不该还停在上次看到的页码。
  // keepPage=true：全源搜索途中每来一批都刷新列表，但不能把正在翻页的人从第 3 页踢回第 1 页。
-function putItems(list:any[],keepPage=false){setItems(list);if(!keepPage){setResPage(1);setResFilter('')}}
+function putItems(list:any[],keepPage=false){const startedAt=Date.now();setItems(list);if(!keepPage){setResPage(1);setResFilter('')}diagTiming('列表·结果更新',startedAt,String(list.length)+' 条')}
 const [categories,setCategories]=useState<any[]>([])
 const [detail,setDetail]=useState<any>(null)
 const [episodes,setEpisodes]=useState<Episode[]>([])
@@ -1181,14 +1426,20 @@ const [homeTab,setHomeTab]=useState<HomeTab>('home')
 const [drawer,setDrawer]=useState('')
 const drawerRef=useRef('')
 const [videoSub,setVideoSub]=useState('search')
+// stage/videoSub 的 ref 镜像：详情请求是异步的，完成时闭包里的 stage/videoSub
+// 是发起时的旧值（切 tab 后已变），恢复详情必须读当前值，否则选集到了却停在结果页。
+const stageRef=useRef(stage);stageRef.current=stage
+const videoSubRef=useRef(videoSub);videoSubRef.current=videoSub
 const [liveSub,setLiveSub]=useState('channel')
+// 频道子 tab 三段式：选直播源 -> 选频道分类 -> 频道列表（收藏子 tab 不走此流程）。
+const [liveStep,setLiveStep]=useState('source')
 const [pikSub,setPikSub]=useState('files')
 const [setSub,setSetSub]=useState('general')
 const [ua,setUa]=useState(storedHttp.ua??'')
 const [referer,setReferer]=useState(storedHttp.referer??'')
 const proxyUrl=''
 const proxyMode='direct'
-const [searchScope,setSearchScope]=useState(String(Storage.get('vpScope')??'quality'))
+const [searchScope,setSearchScope]=useState(bootSnapRef.current.scope)
 const [message,setMessage]=useState('选择来源后浏览首页或搜索。导入的 Python 文件会在本机执行，仅导入可信文件。')
  // 操作被前置条件挡住时的可见提示（关键词为空 / 没有源）。之前只写诊断日志，
  // 用户点「全源搜索」看不出任何变化，以为按钮坏了。
@@ -1199,7 +1450,7 @@ const epochRef=useRef(0)
 const bumpList=()=>{epochRef.current++;setListEpoch(epochRef.current)}
  // 跳转要等新内容（选集/播放器）真正挂上后再重建列表，否则重建的是旧布局，
  // 滚动位置落在详情头上而不是目标处。立即 + 350ms 后各 bump 一次兜底。
-const jumpTop=()=>{bumpList()}
+const jumpTop=()=>{if(playingRef.current||livePlayingRef.current)return;bumpList()}
 const [notice,setNotice]=useState('')
 useEffect(()=>{
 if(!notice.startsWith('源站链接：已解析'))return
@@ -1207,16 +1458,45 @@ const t=setTimeout(()=>setNotice(cur=>cur===notice?'':cur),5000)
 return()=>clearTimeout(t)
 },[notice])
  // 自检等诊断记录只写进设置「通用」页诊断日志，不再挤在首页顶部。
- // 两层：diagLog 只收关键条目（屏幕上看到的），diagAll 收本次全部（点「展开全部」看）。
+ // 两层：diagLog 只收关键条目（屏幕上看到的），全量在日志文件。
  // 跨启动的全量在文件里，导出用的是文件。
 const [diagLog,setDiagLog]=useState<string[]>([])
  // 设置「通用」页诊断筛选：全部 / 只看异常（错误/失败/超时），排查时不用逐行扫。
 const [diagFilter,setDiagFilter]=useState('all')
-const [diagAll,setDiagAll]=useState<string[]>([])
  // 运行日志的精简只做减法、不丢信息：同一条连续重复只留一行并记次数、上限 30 条。
  // 收起时每条按 90 字截短（手机窄栏里一行字要占三四行），点「展开全部」看原文全文。
 const diagLastRef=useRef('')
 const diagLastNRef=useRef(0)
+// 诊断仓缓冲：关键日志只在设置抽屉打开时上屏触发重渲染；其它模块期间
+// 先排队（文件日志照常实时写），进设置页时一次性合并——搜索/播放时
+// 日志不再刷当前列表。缓冲上限封顶 120，超了丢最旧。
+const diagPendingRef=useRef<Array<{line:string,body:string}>>([])
+function applyDiagUi(line:string,body:string){
+if(body===diagLastRef.current){
+diagLastNRef.current++
+setDiagLog(prev=>[line+'（×'+String(diagLastNRef.current)+'）',...prev.slice(1)].slice(0,30))
+return
+}
+diagLastRef.current=body
+diagLastNRef.current=1
+setDiagLog(prev=>[line,...prev].slice(0,30))
+}
+function flushDiagUi(){
+const pending=diagPendingRef.current
+if(!pending.length)return
+diagPendingRef.current=[]
+// 一次合并上屏：此前逐条 applyDiagUi，进设置页时几十条待刷日志
+// 就是几十次整树重渲染，切 tab 肉眼可见地卡。合并口径与逐条一致
+// （diagLog 连续重复合并计数封顶 30）。
+setDiagLog(prev=>{
+let log=prev
+for(const it of pending){
+if(it.body===diagLastRef.current){diagLastNRef.current++;log=[it.line+'（×'+String(diagLastNRef.current)+'）',...log.slice(1)].slice(0,30)}
+else{diagLastRef.current=it.body;diagLastNRef.current=1;log=[it.line,...log].slice(0,30)}
+}
+return log
+})
+}
 function pushDiag(text:string){
 pushDiagRef=pushDiag
 const d=new Date()
@@ -1225,26 +1505,24 @@ const body=text.length>400?text.slice(0,400)+'…':text
   // 文件里每行都记（重复也记，分析要看真实频次），带日期才能跨天看；
   // 导出拿到的是这里的全量，屏幕只是它的摘要。
 logBuf.push(d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2)+' '+t+' '+body)
-if(logBuf.length>=200||/解析|取选集|播放|崩溃|预检|嗅探|open/.test(body))void flushLog()
+// 立即落盘只留崩溃级：解析/播放等高频词此前每行整文件重写，与起播抢主线程；其余走 1.5s 合并。
+if(logBuf.length>=200||/崩溃/.test(body))void flushLog()
 scheduleFlush()
   // 只有关键信息才上屏并触发重渲染：每行都 setState 会让整个列表跟着日志刷，
   // 搜索/播放时是明显卡顿源。非关键行只进文件，导出里能看全。
 if(!KEY_LOG.test(body))return
-setDiagAll(prev=>[t+' '+body,...prev].slice(0,120))
-if(body===diagLastRef.current){
-diagLastNRef.current++
-setDiagLog(prev=>[t+' '+body+'（×'+String(diagLastNRef.current)+'）',...prev.slice(1)].slice(0,30))
+if(drawerRef.current!=='settings'){
+diagPendingRef.current.push({line:t+' '+body,body})
+if(diagPendingRef.current.length>120)diagPendingRef.current.splice(0,diagPendingRef.current.length-120)
 return
 }
-diagLastRef.current=body
-diagLastNRef.current=1
-setDiagLog(prev=>[t+' '+body,...prev].slice(0,30))
+applyDiagUi(t+' '+body,body)
 }
 function clearDiag(){
+diagPendingRef.current=[]
 diagLastRef.current=''
 diagLastNRef.current=0
 setDiagLog([])
-setDiagAll([])
 }
 // 日志文件本来就在自动写（每条操作都追加）；「日志位置」按钮已按用户要求删除，
 // 诊断区只留筛选与清空一行，不再展开路径提示。
@@ -1264,7 +1542,7 @@ const importSeqRef=useRef(0)
 const toEntry=(s:any)=>{
 const name=String(s?.name??'').trim()
 if(typeof s?.body==='string'&&s.body.trim()){
-   // 分享包条目的 name 是源显示名（不带扩展名），ext 单独给出；只从 name 猜
+   // 视频备份条目的 name 是源显示名（不带扩展名），ext 单独给出；只从 name 猜
    // 会把 py/js 源落成 .json，运行时按扩展名分发就执行不了。显式 ext 优先。
 const given=String(s?.ext??'').toLowerCase()
 const ext=['py','js','json'].includes(given)?given:(name.match(/\.(py|js|json)$/i)?.[1]??'json').toLowerCase()
@@ -1327,7 +1605,7 @@ return [{name,body}]
 }
 if(loose.salvaged)pushDiag('JSON 被截断，已抢救完整部分（'+name+'，'+String(body.length)+' 字符）')
 const parsed:any=loose.value
-if(isShareBundle(parsed)){const es=shareBundleEntries(parsed)??[];pushDiag('分享包（'+name+'）：'+String(es.length)+' 个源');return es}
+if(isVideoBackup(parsed)){const es=videoBackupEntries(parsed)??[];pushDiag('视频备份（'+name+'）：'+String(es.length)+' 个源');return es}
 if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){
 const kind=String(parsed.type??'')
 if(parsed.schema==='any.website-source/v2'||kind==='website_v2'||kind==='generic_web')return [{name,body}]
@@ -1427,7 +1705,7 @@ if(urlExt){singles.push({name:urlName(u),body:text,ext:urlExt});continue}
 pushDiag('既不是目录页也不是 JSON：'+u);continue}
 if(loose.salvaged)pushDiag('订阅被截断，已抢救完整部分（'+String(text.length)+' 字符）：'+u)
 const parsed:any=loose.value
-if(isShareBundle(parsed)){singles.push(...(shareBundleEntries(parsed)??[]));continue}
+if(isVideoBackup(parsed)){singles.push(...(videoBackupEntries(parsed)??[]));continue}
 if(ruleJson(parsed)){singles.push({name:urlName(u),body:text});continue}
 const kids=subscriptionChildren(parsed)
 if(kids.length){candidates.push(...kids);continue}
@@ -1922,23 +2200,24 @@ const [delAll,setDelAll]=useState(false)
 const [delDup,setDelDup]=useState(false)
 // 清理坏源（编译不过的）也共用这个弹窗。
 const [delBad,setDelBad]=useState(false)
-// 分享源库的待确认标记（共用源库弹窗）。
-const [shareConfirm,setShareConfirm]=useState(false)
+// 导出视频备份的待确认标记（共用源库弹窗）。
+const [videoBackupConfirm,setVideoBackupConfirm]=useState(false)
 const [restoreConfirm,setRestoreConfirm]=useState(false)
 const [restoreInfo,setRestoreInfo]=useState('')
 const restorePendingRef=useRef<any>(null)
 const [pikEpoch,setPikEpoch]=useState(0)
 // 还原写入音乐源后通知常驻挂载的音乐视图重读音源列表（此前无通知，还原后不显示、重启才出来）
 const [musicSourcesEpoch,setMusicSourcesEpoch]=useState(0)
-const [shareCount,setShareCount]=useState(0)
-const sharePendingRef=useRef<any>(null) // 确认弹窗前预打包好的分享包，计数与实际分享同一份
+const [videoBackupCount,setVideoBackupCount]=useState(0)
+const videoBackupPendingRef=useRef<any>(null) // 确认弹窗前预打包好的视频备份，计数与实际导出同一份
  // —— 直播源 ——
  // 频道表只存 App 根目录 Documents/VPlayer/livetv/playlists.json，
  // 与导入源同一铁律：不进 iCloud、不进脚本容器；Documents 不可用时只留内存并明说。
+// 直播仓：频道表/收藏/分组/翻页/播放态独立成仓，隐藏时不做频道过滤（见 liveShownAll 门控）。
 const [livePlaylists,setLivePlaylists]=useState<LivePlaylist[]>([])
 const [liveFavs,setLiveFavs]=useState<string[]>([])
 const [liveSelId,setLiveSelId]=useState('')
-const [liveGroup,setLiveGroup]=useState('全部')
+const [liveGroup,setLiveGroup]=useState('') // 空=尚未选分类：选源后停在分类页，不自动选中「全部」
 const [liveFilter,setLiveFilter]=useState('')
 const [livePage,setLivePage]=useState(0)
 const [liveNotice,setLiveNotice]=useState('')
@@ -1949,7 +2228,8 @@ const [liveCur,setLiveCur]=useState<{playlistId:string,channel:LiveChannel,lineI
 const [liveLinkOpen,setLiveLinkOpen]=useState(false)
 const [liveImportMenu,setLiveImportMenu]=useState(false)
 const [liveUrl,setLiveUrl]=useState('')
-const liveModeRef=useRef(false)
+// 直播独立播放器与独立代次：与视频互不抢播放器，起播只暂停对方保留画面。
+const liveGeneration=useRef(0)
  // 连续导入多份播放列表时闭包里的 state 是旧的，用 ref 镜像做合并基准。
 const livePlaylistsRef=useRef<LivePlaylist[]>([])
 const liveFavsRef=useRef<string[]>([])
@@ -1959,6 +2239,9 @@ const liveEpgRef=useRef<Record<string,any>>({})
 const liveEpgBusyRef=useRef<Record<string,boolean>>({})
 const liveUpdatingRef=useRef(false)
 const liveCurRef=useRef<{playlistId:string,channel:LiveChannel,lineIndex:number}|null>(null)
+// 直播派生缓存：上万频道时分组统计/频道过滤是切 tab 的主要 JS 开销，
+// 同一份频道表+同一筛选条件只算一次，App 其它状态引起的重渲染直接复用。
+const liveDerivedRef=useRef<any>({})
 const liveTriedRef=useRef<Record<string,boolean>>({})
 function liveDirNow():string{
 try{
@@ -1989,8 +2272,10 @@ const file=Path.join(dir,'playlists.json')
 if(!(await FileManager.exists(file)))return
 const data=JSON.parse(String((await FileManager.readAsString(file))??'{}'))
 const playlists:LivePlaylist[]=Array.isArray(data?.playlists)?data.playlists.filter((p:any)=>p&&Array.isArray(p.channels)):[]
-const favs:string[]=Array.isArray(data?.favorites)?data.favorites.map(String):[]
+const rawFavs:string[]=Array.isArray(data?.favorites)?data.favorites.map(String):[]
+const mig=migrateLiveFavs(rawFavs,playlists);const favs:string[]=mig.favs
 livePlaylistsRef.current=thaw(playlists);liveFavsRef.current=favs
+if(mig.migrated||mig.expanded)void persistLive(livePlaylistsRef.current,favs)
 setLivePlaylists(livePlaylistsRef.current);setLiveFavs(favs)
 if(playlists.length)setLiveSelId(String(playlists[0].id))
 const total=playlists.reduce((n,p)=>n+p.channels.length,0)
@@ -2013,9 +2298,9 @@ const entry:LivePlaylist={id:at>=0?cur[at].id:'live'+String(Date.now())+String(M
 name:nm,source:String(source||''),epgUrl:String(epgUrl||(at>=0?cur[at].epgUrl||'':'')),updatedAt:Date.now(),channels}
 const next=at>=0?cur.map((p,i)=>i===at?entry:p):[...cur,entry]
  // 更新合并保留收藏：频道改名/改分组时按 tvg-id 把收藏键迁过去，找不到的原键保留。
-if(at>=0){const favs=remapLiveFavs(cur[at].channels,channels,liveFavsRef.current);liveFavsRef.current=favs;setLiveFavs(favs)}
+if(at>=0){const favs=remapLiveFavs(cur[at].channels,channels,liveFavsRef.current,cur[at],entry);liveFavsRef.current=favs;setLiveFavs(favs)}
 livePlaylistsRef.current=next;setLivePlaylists(next)
-if(!keepSel){setLiveSelId(entry.id);setLiveGroup('全部')}
+if(!keepSel){setLiveSelId(entry.id);setLiveGroup('')}
 const groups=liveGroups(channels).length
 const saved=await persistLive(next,liveFavsRef.current)
 const msg='直播源导入：'+nm+' '+String(channels.length)+' 个频道、'+String(groups)+' 个分组'+(at>=0?'（已更新原播放列表）':'')+(saved?'':'（未落盘，仅本次运行可用）')
@@ -2170,8 +2455,8 @@ else total+=await importLiveText(name,'',text)
 }
 if(!total)setLiveNotice('文件里没有解析出频道：确认是 m3u/txt 频道表或 JSON 频道数组')
 }
-function toggleLiveFav(key:string){
-const curFavs=liveFavsRef.current;const next=curFavs.includes(key)?curFavs.filter(k=>k!==key):[...curFavs,key]
+function toggleLiveFav(playlist:any,ch:any){
+const next=toggleLiveFavKey(liveFavsRef.current,livePlaylistsRef.current,playlist,ch)
 liveFavsRef.current=next;setLiveFavs(next);void persistLive(livePlaylistsRef.current,next)
 }
 async function deleteLivePlaylist(id:string){
@@ -2185,29 +2470,30 @@ setLiveNotice('已删除直播源'+(target?'「'+target.name+'」':''))
 pushDiag('直播源已删除：'+String(target?.name??id))
 }
 function stopLive(){
-generation.current++
-pausePlayback()
-liveModeRef.current=false
+liveGeneration.current++
+setLivePipAllowed(false)
+pauseLivePlayback()
 liveCurRef.current=null;liveTriedRef.current={}
-setLivePlaying(false);setLiveCur(null);setLiveWait('')
+setLiveWait('')
+try{livePlayer.stop()}catch(e){}setLivePlaying(false);setLiveCur(null)
 }
  // 直播播放：系统播放器带头播；多线路先串行预检选活线，
  // 手动点线路直接切。10 秒未缓冲只提醒手动换线，不自动换。
-async function playLive(playlistId:string,ch:LiveChannel,lineIndex?:number){
+async function playLive(playlistId:string,ch:LiveChannel,lineIndex?:number,keepTried=false){
   // 搜索未结束时点播：暂停搜索。48 并发搜索占满 Python 线程与网络，
   // 解析/预检被拖到超时，播放必然卡顿失败；返回结果列表后搜索继续。
 pauseSearch()
-pausePlayback()
-active.current=null
-liveModeRef.current=true
-Object.keys(liveTriedRef.current).forEach(k=>{if(k.indexOf(playlistId+'|'+ch.group+'|'+ch.name+'#')===0)delete liveTriedRef.current[k]})
-const token=++generation.current
-setLiveErr('');setLiveWait(liveChannelIpv6Only(ch)?'正在打开频道…（IPv6 线路，需当前网络支持 IPv6）':'正在打开频道…');setPlaying(false)
+// 直播独立播放器：预检期间不抢占，加载成功才暂停视频/网盘/音乐
+// 保留其画面/选集，不再共用播放器互相关闭。先暂停旧频道画面。
+pauseLivePlayback()
+if(!keepTried)Object.keys(liveTriedRef.current).forEach(k=>{if(k.indexOf(playlistId+'|'+ch.group+'|'+ch.name+'#')===0)delete liveTriedRef.current[k]}) // 自动换线保留已试记录，否则两条坏线无限互切
+const token=++liveGeneration.current
+setLiveErr('');setLiveWait(liveChannelIpv6Only(ch)?'正在打开频道…（IPv6 线路，需当前网络支持 IPv6）':'正在打开频道…')
 let idx=lineIndex??0
 if(lineIndex===undefined&&ch.lines.length>1){
 let picked=-1
 for(let i=0;i<ch.lines.length;i++){
-if(token!==generation.current)return
+if(token!==liveGeneration.current)return
 const u=ch.lines[i].url
 if(urlKind(u)!=='hls'){picked=i;break}
 setLiveWait('正在试线路 '+String(i+1)+'/'+String(ch.lines.length)+'…')
@@ -2217,7 +2503,7 @@ pushDiag('直播线路预检失败：'+ch.name+' 线路'+String(i+1))
 idx=picked>=0?picked:0
 if(picked<0)setLiveWait('各线路预检都不通，仍交给播放器试线路 1…')
 }
-if(token!==generation.current)return
+if(token!==liveGeneration.current)return
 const line=ch.lines[idx]
 if(!line){setLiveWait('');setLiveErr('这个频道没有可播地址');return}
 const url=line.url
@@ -2232,19 +2518,21 @@ setLiveCur({playlistId,channel:ch,lineIndex:idx})
 if(isIpv6Url(url))pushDiag('直播线路是 IPv6 地址：'+ch.name+'，当前网络不支持 IPv6 时会播不了')
 pushDiag('直播播放：'+ch.name+' 线路'+String(idx+1)+'/'+String(ch.lines.length)+' kind='+urlKind(url))
   // 10 秒没缓冲出画面只提醒，不自动换源（自动换源曾导致播放崩溃，已下架）。
-const startPos=playPosition()
+const startPos=livePlayer.currentTime
 setTimeout(()=>{
-if(!alive.current||token!==generation.current||!liveModeRef.current)return
-if(playPosition()>startPos+0.5)return
+if(!alive.current||token!==liveGeneration.current)return
+if(livePlayer.currentTime>startPos+0.5)return
 pushDiag('直播 10 秒未缓冲出视频，建议手动换线路')
 setLiveErr('10 秒未缓冲出视频，建议换一条线路试试')
 },10000)
-player.onReadyToPlay=()=>{if(token!==generation.current||!liveModeRef.current)return;setLiveWait('');setLiveErr('');player.play()}
+livePlayer.onReadyToPlay=()=>{if(token!==liveGeneration.current)return;setLiveWait('');setLiveErr('');livePlayer.play()}
   // 优先起播：不等缓冲攒够先出画面，避免 10 秒超时提示后才出视频。
-try{(player as any).preferredForwardBufferDuration=0}catch(e){}
-try{(player as any).automaticallyWaitsToMinimizeStalling=false}catch(e){}
-if(!player.setSource(url,{headers})){setLiveWait('');setLiveErr('无法加载直播地址');return}
-setLivePlaying(true)
+try{(livePlayer as any).preferredForwardBufferDuration=0}catch(e){}
+try{(livePlayer as any).automaticallyWaitsToMinimizeStalling=false}catch(e){}
+if(!livePlayer.setSource(url,{headers})){setLiveWait('');setLiveErr('无法加载直播地址');return}
+audibleOwnerRef.current='live';liveStartedAtRef.current=Date.now();liveHeardRef.current=false
+pauseVideoPlayback();pausePikForOther('直播起播，网盘播放已暂停');pauseMusicForOther()
+void activateVpAudioSession();setLivePipAllowed(true);setLivePlaying(true)
 }
 // 源库工具行：展开「全部源」后同步显示自检 / 检查 / 去重 / 重置 / 全删，平时不占地方。
  // 抓取可中途取消：展开几百个订阅时用户可能等不及。
@@ -2264,26 +2552,305 @@ const [homePick,setHomePick]=useState(false)
  // 停止信号：和「正在等这一批 Python 返回」的 await race 起来。
  // 不这么做的话，按停止后要等当前 48 源那一批跑完（十几秒到半分钟）才收尾 —— 真机反馈「按了有延迟」。
 const stopSignalRef=useRef<null|(()=>void)>(null)
-// 进度按任务隔离：search（全源搜索）/ lib（导入·清理·分享）/ version（备份·还原）各一份，
+// 进度按任务隔离：search（全源搜索）/ lib（导入·清理·备份）/ version（备份·还原）各一份，
 // 互不覆盖、互不串显——此前共用一份状态，搜索进度同时出现在视频页进度条（与搜索行双显）
 // 和设置「版本」页。渲染处只读自己任务的那份：搜索只在视频页搜索行，lib 只在视频页，
 // version 只在版本页。pct 传 undefined 表示只改标签（内容判重/代理重试等阶段），保留当前百分比。
 const [progressMap,setProgressMap]=useState<any>({})
 const progressRef=useRef<any>({})
+// 进度节流：导入/清理逐条双调用（pct+label）此前每 tick 两次整树重渲染，
+// 几百个源就是上千次。中间值 120ms 合并上屏，0/100/清除立即刷不丢终态。
+const progressAtRef=useRef<any>({})
+const progressTimerRef=useRef<any>({})
 function showTaskProgress(owner:string,pct:any,label?:string){
 const cur=progressRef.current[owner]
 const next=pct===null?null:{pct:pct===undefined?(cur?cur.pct:0):pct,label:label!==undefined?label:(cur?cur.label:'')}
 if(cur&&next&&cur.pct===next.pct&&cur.label===next.label)return
 if(!cur&&!next)return
-const map={...progressRef.current};map[owner]=next;progressRef.current=map;setProgressMap(map)
+const map={...progressRef.current};map[owner]=next;progressRef.current=map
+const now=Date.now()
+const immediate=!next||next.pct===0||next.pct>=100||now-(progressAtRef.current[owner]||0)>=120
+if(immediate){
+if(progressTimerRef.current[owner]){clearTimeout(progressTimerRef.current[owner]);progressTimerRef.current[owner]=null}
+progressAtRef.current[owner]=now;setProgressMap(map);return
+}
+if(!progressTimerRef.current[owner]){
+progressTimerRef.current[owner]=setTimeout(()=>{
+progressTimerRef.current[owner]=null;progressAtRef.current[owner]=Date.now();setProgressMap(progressRef.current)
+},120)
+}
 }
 function clearTaskProgress(owner:string){showTaskProgress(owner,null,'')}
 function clearTaskProgressLater(owner:string){setTimeout(()=>clearTaskProgress(owner),1500)}
 // 播放器在组件内 useRef 懒初始化（已验证可用）。
 // 模块级 new AVPlayer() 会在无视图上下文时实例化导致渲染空白，禁止。
 const [playing,setPlaying]=useState(false)
-const [pipActive,setPipActive]=useState(false)
+// shutdown handler 只登记一次，闭包播放标志恒为初值；走 ref 镜像判是否在播。
+const playingRef=useRef(false);playingRef.current=playing
+const livePlayingRef=useRef(false);livePlayingRef.current=livePlaying
+// 网盘播放态上抛到 App（保活让行/抽屉常驻判读）：声明必须在上方
+// 播放让行 useEffect 之前，依赖数组渲染期即读，晚声明即 TDZ 白屏。
+const [pikPlaying,setPikPlaying]=useState(false)
+// 跨模块播放互斥仲裁（视频/直播/网盘/音乐各独立播放器）：
+// 谁起播/续播谁赢，其余暂停（不关闭，保留位置/选集/频道画面）。
+// pikPlaying 只表示网盘播放区打开，实际出声靠 onAudibleState 上抛；
+// 视频/直播实际出声靠状态回调 + 1 秒 tick 轮询 timeControlStatus。
+const [musicPauseSignal,setMusicPauseSignal]=useState(0)
+const [musicResumeSignal,setMusicResumeSignal]=useState(0)
+// 小唱片单击/双击判读定时器：单击暂停/播放、双击进播放器。宿主无已
+// 验证的双击手势构造，单击先等一个双击窗口（320ms），窗口内第二击
+// 取消单击动作改开播放器；不在首击就暂停/播放再回滚，避免音乐
+// 闪停闪播与互斥信号来回打。点 × 退出/手动进音乐抽屉时清掉待判单击。
+const musicFloatTapTimerRef=useRef<any>(null)
+// 自动续播与小唱片手动续播必须分开信号：共用一个时音乐视图分不清
+// 本次续播是自动还是手动，自动标记粘住后手动续播被当自动让行、
+// 互斥失效。手动走 musicResumeSignal，自动走 musicAutoResumeSignal。
+const [musicAutoResumeSignal,setMusicAutoResumeSignal]=useState(0)
+const [pikPauseSignal,setPikPauseSignal]=useState(0)
+const pikAudibleRef=useRef(false)
+const videoAudibleRef=useRef(false)
+const liveAudibleRef=useRef(false)
+// 各路最近一次真实上报的出声态：续播 onset 只认真实上报跃迁。
+// 仲裁暂停时我们会乐观把 audibleRef 落假，若 onset 也读它，下一报
+// 对方仍在缓冲（waiting）就误判续播、反手暂停刚起播的网盘/音乐，
+// 两路 ping-pong 抢所有权——真机表现为视频与网盘缓存播放没互斥。
+const videoReportedRef=useRef(false)
+const liveReportedRef=useRef(false)
+const pikReportedRef=useRef(false)
+const musicPlayingRef=useRef(false)
+// 各模块最近一次转为出声的时刻：电平仲裁时最后续播者赢。
+// 此前只在出声跃迁沿触发互斥，手动暂停再续播若落在轮询间隔内
+// （视频/直播 1 秒、网盘 500ms），跃迁被吞、互斥失效叠音。现每轮
+// 轮询/状态回调都做电平仲裁：多路同时出声就暂停较早出声的。
+const videoAudibleAtRef=useRef(0)
+const liveAudibleAtRef=useRef(0)
+const pikAudibleAtRef=useRef(0)
+// 播放所有权：最后一次起播/续播的模块拥有出声权，电平仲裁只暂停
+// 非所有者。此前按出声时刻比大小判胜负，出声时刻只在跃迁沿更新：
+// 隐藏常驻层定时器被冻结时暂停上报丢失、出声态与时刻都陈旧，手动
+// 续播的模块时刻反而更旧，被仲裁暂停——真机表现为只在起播时互斥、
+// 暂停再播放互斥失效。所有权只由起播/续播事件改写，电平上报不翻盘。
+const audibleOwnerRef=useRef('')
+// 各路最近一次出声上报时刻：隐藏常驻层定时器被宿主冻结时，暂停后
+// 的未出声上报可能迟迟不来，出声态残留 true 会把音乐续播一直挡住
+// （只有关闭播放区清掉才恢复）。上报超时视为已停播，不再挡续播。
+const videoAudibleReportAtRef=useRef(0)
+const liveAudibleReportAtRef=useRef(0)
+const pikAudibleReportAtRef=useRef(0)
+// 各路起播时刻与是否已真正出声过：起播缓冲期播放器状态是 paused
+// （play() 在 onReadyToPlay 才调用），出声上报连续为假，与「对方
+// 已暂停」长得一模一样。此前音乐被起播暂停后，缓冲期的假上报就
+// 排上续播确认，1.5 秒到期对方还没出声便误判停播，音乐紧接着
+// 自动播放、完全忽视其他模块正在起播。起播宽限内未出声过的一律
+// 按「正在起播」挡住续播；出声过之后再报假才是真暂停，照常恢复。
+const videoStartedAtRef=useRef(0)
+const liveStartedAtRef=useRef(0)
+const pikStartedAtRef=useRef(0)
+const videoHeardRef=useRef(false)
+const liveHeardRef=useRef(false)
+const pikHeardRef=useRef(false)
+const musicPlayingAtRef=useRef(0)
+// 网盘播放区打开镜像：互斥不再以出声轮询为门槛。真机网盘缓存播放
+// 没做到互斥，根因是各路都 gate 在 audibleRef 上：轮询跃迁没及时
+// 上抛（隐藏常驻层定时器/状态字符串差异）时，暂停信号根本不发。
+// 播放区打开即视为占用，起播/续播无条件暂停对方（暂停已暂停的
+// 播放器无副作用），出声轮询只作原生续播的补仲裁与停播判读。
+const pikPlayingRef=useRef(false);pikPlayingRef.current=pikPlaying
+// 音乐被其他模块播放暂停时记恢复意图：对方停播（暂停/收起/关闭/
+// 播完）后自动续播；音乐手动暂停/退出/自己起播清掉，不擅自播。
+const musicAutoResumeRef=useRef(false)
+// 自动续播信号发出时刻：自动续播的音乐永远不许反过来暂停其他模块。
+// 此前续播判读误判对方已停播时，音乐一出声就走 handleMusicPlaybackState
+// 无条件暂停视频抢控制权。手动起播
+// （小唱片/音乐页点播）不带此标记，照常互斥赢。
+const musicAutoResumePendingAtRef=useRef(0)
+const musicResumeTimerRef=useRef<any>(null)
+function cancelMusicAutoResume(){if(musicResumeTimerRef.current){clearTimeout(musicResumeTimerRef.current);musicResumeTimerRef.current=null}}
+const musicHasSongRef=useRef(false)
+function pauseMusicForOther(){
+// 在播才记自动续播意图；解析中（未出声）也要发暂停信号作废解析，
+// 否则解析完成反过来把刚起播的视频/网盘暂停。手动暂停的歌收到
+// 信号只是维持暂停，不记意图、对方停播不擅自播。
+// 待确认的续播定时器无条件先取消：它可能是上一轮停播排下的，
+// 新起播若不取消，到期会把音乐又拉起来与新视频叠音。
+cancelMusicAutoResume()
+if(musicPlayingRef.current)musicAutoResumeRef.current=true
+if(!musicHasSongRef.current)return
+setMusicPauseSignal((v:number)=>v+1)
+}
+function otherModuleStarting(now:number){
+// 对方播放区已打开、宽限内还没真正出声过 = 正在起播/缓冲，
+// 不是停播。宽限取 15 秒覆盖慢源首帧；超宽限仍未出声按起播
+// 失败/已暂停处理，不把音乐续播无限挡住（之后对方真出声时
+// 自动续播的音乐会让行，见 arbitrateAudible）。
+const videoStarting=playingRef.current&&!videoHeardRef.current&&now-videoStartedAtRef.current<15000
+const liveStarting=livePlayingRef.current&&!liveHeardRef.current&&now-liveStartedAtRef.current<15000
+const pikStarting=pikPlayingRef.current&&!pikHeardRef.current&&now-pikStartedAtRef.current<15000
+return videoStarting||liveStarting||pikStarting
+}
+function scheduleMusicAutoResume(){
+if(!musicAutoResumeRef.current||musicPlayingRef.current)return
+// 对方在播或正在起播时根本不排确认：假上报来自另一路的轮询
+// （网盘在播时主播放器每秒报假、反之亦然）或起播缓冲期，排了
+// 定时器只会到期误判。对方真停播后假上报还会再来，那时再排。
+if(videoAudibleRef.current||liveAudibleRef.current||pikAudibleRef.current||otherModuleStarting(Date.now()))return
+// 已有待确认定时器不重置：出声判读是电平上报（主播放器 1 秒、
+// 网盘 500ms 一报），每报都重置 1.5 秒会永远等不到触发。
+if(musicResumeTimerRef.current)return
+// 延迟确认再续播：切集/换线/缓冲时出声态会短暂落假，立刻续播
+// 会与新一集叠音再被暂停，来回抖。延迟后仍无其他模块出声才播；
+// 对方播放区还开着但已暂停（原生控制条暂停）同样算停播。
+// 到期时对方仍出声不放弃意图，重新排一轮确认：此前直接 return，
+// 只要另一路出声态残留/迟报，意图就悬着，只有把播放区关掉
+// （handlePikPlaybackState/playing 变化再排一次）音乐才恢复，
+// 真机表现为「只暂停不恢复、关闭才恢复」。
+musicResumeTimerRef.current=setTimeout(()=>{
+musicResumeTimerRef.current=null
+if(!musicAutoResumeRef.current||musicPlayingRef.current)return
+const now=Date.now()
+// 上报陈旧绝不判停播：切后台/PiP 时 JS 定时器被冻结，视频还在播但
+// 出声上报停更，此前超 3 秒就把出声态清掉误判停播，音乐续播后又
+// 反手暂停视频抢控制权。对方播放区开着时必须拿到新鲜的未出声上报
+// （主播放器 1 秒、网盘 500ms 一报，暂停回调即时上报）才许续播；
+// 上报停更就继续等，宁可音乐晚恢复也不杀正在播的视频。
+const videoStale=playingRef.current&&now-videoAudibleReportAtRef.current>2500
+const liveStale=livePlayingRef.current&&now-liveAudibleReportAtRef.current>2500
+const pikStale=pikPlayingRef.current&&now-pikAudibleReportAtRef.current>2500
+if(videoAudibleRef.current||liveAudibleRef.current||pikAudibleRef.current||videoStale||liveStale||pikStale||otherModuleStarting(now)){scheduleMusicAutoResume();return}
+musicAutoResumeRef.current=false
+musicAutoResumePendingAtRef.current=now
+audibleOwnerRef.current='music'
+setMusicAutoResumeSignal((v:number)=>v+1)
+pushDiag('其他模块已停播，音乐自动继续播放')
+},1500)
+}
+function pausePikForOther(label:string){
+if(!pikPlayingRef.current)return
+pikAudibleRef.current=false
+setPikPauseSignal((v:number)=>v+1);pushDiag(label)
+}
+function handlePikPlaybackState(v:boolean){
+pikPlayingRef.current=v;setPikPlaying(v)
+if(v){
+audibleOwnerRef.current='pik'
+pikStartedAtRef.current=Date.now();pikHeardRef.current=false
+// 网盘起播无条件暂停视频与直播（只暂停保留画面/位置），不以
+// playingRef 为门槛：播放区打开但出声态未上抛时也要暂停。
+pauseVideoPlayback();pauseLivePlayback()
+pushDiag('网盘起播，视频/直播已暂停')
+pauseMusicForOther()
+}else{
+pikAudibleRef.current=false;pikReportedRef.current=false;scheduleMusicAutoResume()
+}
+}
+function arbitrateAudible(){
+// 电平仲裁按所有权不按时刻：多路同时出声只暂停非所有者。所有权
+// 由起播/续播事件（播放区打开、音乐手动起播、出声 onset）改写，
+// 持续电平上报不改写，隐藏层定时器冻结造成的陈旧时刻不再翻盘。
+if(!audibleOwnerRef.current){
+if(musicPlayingRef.current)audibleOwnerRef.current='music'
+else if(videoAudibleRef.current)audibleOwnerRef.current='video'
+else if(liveAudibleRef.current)audibleOwnerRef.current='live'
+else if(pikAudibleRef.current)audibleOwnerRef.current='pik'
+}
+const owner=audibleOwnerRef.current
+if(videoAudibleRef.current&&owner!=='video'){
+pauseVideoPlayback()
+pushDiag(owner==='pik'?'网盘续播，视频已暂停':owner==='live'?'直播续播，视频已暂停':'音乐续播，视频已暂停')
+}
+if(liveAudibleRef.current&&owner!=='live'){
+pauseLivePlayback()
+pushDiag(owner==='pik'?'网盘续播，直播已暂停':owner==='video'?'视频续播，直播已暂停':'音乐续播，直播已暂停')
+}
+if(pikAudibleRef.current&&owner!=='pik'){
+pausePikForOther(owner==='music'?'音乐续播，网盘播放已暂停':'视频/直播续播，网盘播放已暂停')
+}
+if(musicPlayingRef.current&&(videoAudibleRef.current||liveAudibleRef.current||pikAudibleRef.current)&&owner!=='music'){
+// 自动续播的音乐撞上所有者在播只暂停自己并保留恢复意图；手动
+// 起播已在 handleMusicPlaybackState 把所有权改成 music，不会进这里。
+pauseMusicForOther();musicPlayingRef.current=false
+}
+}
+function handleChannelAudibleState(channel:string,audible:boolean){
+const isVideo=channel==='video'
+const audibleRef=isVideo?videoAudibleRef:liveAudibleRef
+const reportedRef=isVideo?videoReportedRef:liveReportedRef
+const reportAtRef=isVideo?videoAudibleReportAtRef:liveAudibleReportAtRef
+const heardRef=isVideo?videoHeardRef:liveHeardRef
+const now=Date.now()
+// onset = 续播事件：真实上报此前未出声，或上报已陈旧（隐藏层定时器
+// 冻结期间暂停/续播上报全丢，出声态残留 true）。陈旧后第一报出声
+// 按续播处理改写所有权并暂停其他模块。onset 不读 audibleRef：仲裁
+// 暂停会乐观落假，读它会把缓冲中的 waiting 误判续播反手抢权。
+const onset=audible&&(!reportedRef.current||now-reportAtRef.current>2500)
+if(onset){if(isVideo)videoAudibleAtRef.current=now;else liveAudibleAtRef.current=now}
+audibleRef.current=audible;reportedRef.current=audible;reportAtRef.current=now
+if(onset){
+audibleOwnerRef.current=channel
+pauseMusicForOther()
+pausePikForOther(isVideo?'视频续播，网盘播放已暂停':'直播续播，网盘播放已暂停')
+if(isVideo)pauseLivePlayback();else pauseVideoPlayback()
+}
+// 真正出声即取消待确认的音乐续播：定时器可能是起播前排下的，
+// 留着到期只能靠到期判读兜底，出声这一刻就该作废。
+if(audible){heardRef.current=true;cancelMusicAutoResume();arbitrateAudible()}
+// 暂停判读用电平不用跃迁沿：此前只在 was=true 的那一报排续播，
+// 出声态被乐观落假（仲裁暂停动作顺手落假）或跃迁被轮询间隔吞掉
+// 时，那一报永远不来，音乐只有关闭播放区才恢复。现每报未出声都
+// 排确认（schedule 内部防重置），对方只是暂停也触发音乐续播。
+else scheduleMusicAutoResume()
+}
+function handlePikAudibleState(v:boolean){
+const now=Date.now()
+// onset 只认真实上报跃迁（见 videoReportedRef 注释）：仲裁暂停乐观
+// 落假后，网盘缓冲 waiting 的下一报不得误判续播反手暂停视频。
+const onset=v&&(!pikReportedRef.current||now-pikAudibleReportAtRef.current>2500)
+pikAudibleRef.current=v;pikReportedRef.current=v;pikAudibleReportAtRef.current=now
+if(onset){pikAudibleAtRef.current=now;audibleOwnerRef.current='pik';pauseMusicForOther();pauseVideoPlayback();pauseLivePlayback();pushDiag('网盘续播，视频/直播已暂停')}
+if(v){pikHeardRef.current=true;cancelMusicAutoResume();arbitrateAudible()}
+else scheduleMusicAutoResume()
+}
+function handleMusicPlaybackState(st:any){
+setMusicFloat(st)
+if(st&&st.playing&&!musicPlayingRef.current)musicPlayingAtRef.current=Date.now()
+musicPlayingRef.current=!!(st&&st.playing)
+musicHasSongRef.current=!!st
+if(!st){musicAutoResumeRef.current=false;cancelMusicAutoResume()}
+if(st&&st.playing){
+musicAutoResumeRef.current=false;cancelMusicAutoResume()
+// 自动续播（跨模块停播恢复/音频占用退出恢复）不许暂停其他模块：
+// 判读竞态下对方其实还在播时，只暂停音乐自己并保留恢复意图，
+// 绝不暂停视频抢控制权。手动起播才互斥赢。
+const autoResumed=!!(st as any).auto
+// 自动标记保留满 10 秒窗口，不在首报就清零：此前清零后
+// arbitrateAudible 的让行判读永远不成立，对方随后出声时按
+// 时间戳仲裁，自动续播的音乐出声时刻最新、反手把对方暂停。
+// 手动起播才清零（小唱片续播入口也已清零）。
+if(autoResumed){if(Date.now()-musicAutoResumePendingAtRef.current>=10000)musicAutoResumePendingAtRef.current=Date.now()}else musicAutoResumePendingAtRef.current=0
+if(autoResumed){
+if(videoAudibleRef.current||liveAudibleRef.current||pikAudibleRef.current||otherModuleStarting(Date.now())){musicAutoResumeRef.current=true;setMusicPauseSignal((v:number)=>v+1);musicPlayingRef.current=false;pushDiag('音乐自动续播撞上其他模块在播，已让行暂停音乐')}else audibleOwnerRef.current='music'
+}else{
+audibleOwnerRef.current='music'
+// 视频/直播只暂停停当前画面，不关闭播放区：选集/频道/线路全保留。
+pauseVideoPlayback();pauseLivePlayback()
+pausePikForOther('音乐起播，网盘播放已暂停')
+}
+}
+}
+const audioWatchCancelRef=useRef<null|(()=>void)>(null)
+// 其他软件占用音频时视频/直播各自是否需要自动恢复：只在中断前
+// 确实在播/缓冲的那一路置真，用户收起/音乐起播/关闭清掉，不擅自播。
+const audioResumeRef=useRef(false)
+const liveAudioResumeRef=useRef(false)
+// 关闭/收起时先置 false 禁 PiP 并卸载播放器视图，等系统收窗后再释放；
+// 下次起播恢复 true。只 stop/dispose 立刻退出会留下停播的小窗窗口。
+// 视频/直播各一份：收起一路不禁另一路的小窗。
+const [pipAllowed,setPipAllowed]=useState(true)
+const [livePipAllowed,setLivePipAllowed]=useState(true)
+// 视频与直播各独立 AVPlayer：此前共用一个，打开视频就把直播的源
+// 顶掉（反之亦然），暂停画面/频道/选集全丢。现起播只暂停对方。
 const p=useRef<AVPlayer|null>(null);if(!p.current)p.current=new AVPlayer();const player=p.current
+const lp=useRef<AVPlayer|null>(null);if(!lp.current)lp.current=new AVPlayer();const livePlayer=lp.current
 function markPlay(file:string,ok:boolean){
 try{
  // 能力标记一起清，别让已删源的标记留下来误导后续判断。
@@ -2293,31 +2860,54 @@ if(ok)c.playOk=(c.playOk??0)+1;else c.playBad=(c.playBad??0)+1
 caps[file]=c;saveCaps(caps)
 }catch(e){}
 }
-function pausePlayback(){try{player.pause()}catch(e){}}
+function pauseVideoPlayback(){audioResumeRef.current=false;videoAudibleRef.current=false;try{player.pause()}catch(e){}}
+function pauseLivePlayback(){liveAudioResumeRef.current=false;liveAudibleRef.current=false;try{livePlayer.pause()}catch(e){}}
 function playPosition():number{
 return player.currentTime
 }
 const pipStatus=useObservable<PIPStatus>()
+const livePipStatus=useObservable<PIPStatus>()
+// 播放器视图元素只创建一次并跨渲染/切 tab 复用同一元素对象：
+// 此前每次渲染都新建 AVPlayerView 元素，切子 tab/模块时宿主按新元素
+// 拆掉旧源视图重挂，播放表面随之退出（切 tab 丢失视频进程）。
+// 保活小窗早有同款教训（keeperPipView 只创建一次）。pipAllowed 两态
+// 各缓存一份，视频/直播各一份独立元素，身份不随页面结构变化。
+const videoPlayerViewRef=useRef<any>({})
+function videoPlayerView(){
+const k=pipAllowed?'on':'off'
+if(!videoPlayerViewRef.current[k])videoPlayerViewRef.current[k]=<AVPlayerView key="vpVideoPlayer" player={player} pipStatus={pipStatus} renderingMode="controller" showsPlaybackControls allowsPictureInPicturePlayback={pipAllowed} canStartPictureInPictureAutomaticallyFromInline={pipAllowed} frame={{height:280}}/>
+return videoPlayerViewRef.current[k]
+}
+const livePlayerViewRef=useRef<any>({})
+function livePlayerView(){
+const k=livePipAllowed?'on':'off'
+if(!livePlayerViewRef.current[k])livePlayerViewRef.current[k]=<AVPlayerView key="vpLivePlayer" player={livePlayer} pipStatus={livePipStatus} renderingMode="controller" showsPlaybackControls allowsPictureInPicturePlayback={livePipAllowed} canStartPictureInPictureAutomaticallyFromInline={livePipAllowed} frame={{height:280}}/>
+return livePlayerViewRef.current[k]
+}
 const active=useRef<{source:Source,vodId:string,episodes:Episode[],index:number,title:string,flag?:string}|null>(null),alive=useRef(true),generation=useRef(0)
  // 详情请求的序号：等待期间用户又点了别的源站，先回来的旧结果不能再往界面上盖。
 const detailSeq=useRef(0)
  // 取详情任务的序号：被打断的旧任务收尾时不能把新任务的忙碌标记清掉，
  // 否则选集区会误闪「没有返回选集」的红色提示。
 const detailTaskSeq=useRef(0)
-const [historyList,setHistoryList]=useState<HistoryEntry[]>(thaw(Storage.get<HistoryEntry[]>('history')??[]))
+ // 详情悬挂：加载选集/看选集时切到别的子 tab，详情数据保留但 stage 退回 home；
+ // 再回「发现」时恢复详情（加载中也恢复），而不是回退结果页且剧名灰置点不了。
+const detailSuspendedRef=useRef(false)
+const [historyList,setHistoryList]=useState<HistoryEntry[]>(bootSnapRef.current.history)
  // 搜索历史：去重、最近在前、上限 20；点词填入并直接全源搜索。
-const [searchHist,setSearchHist]=useState<string[]>(thaw(Storage.get<string[]>('vpSearchHistory')??[]))
+const [searchHist,setSearchHist]=useState<string[]>(bootSnapRef.current.searchHist)
 function recordSearchHist(key:string){
 const k=key.trim();if(!k)return
 const next=[k,...searchHist.filter(x=>x!==k)].slice(0,20)
 Storage.set('vpSearchHistory',next);setSearchHist(next)
 }
  // 追剧收藏：Storage 持久化，最新收藏在前。
-const [followList,setFollowList]=useState<FollowEntry[]>(thaw(Storage.get<FollowEntry[]>('vpFollow')??[]))
+const [followList,setFollowList]=useState<FollowEntry[]>(bootSnapRef.current.follow)
  // 追剧筛选（按剧名/源名包含）：收藏多了也能一眼找到。
 const [followFilter,setFollowFilter]=useState('')
+const [followLimit,setFollowLimit]=useState(60) // 追剧窗口：几百部收藏不一次挂几百行封面
  // ref 镜像：进度落盘每 5 秒只写 Storage 不 setState，靠 ref 保证后续收藏/取消不拿旧表覆盖进度。
-const followRef=useRef<FollowEntry[]>(thaw(Storage.get<FollowEntry[]>('vpFollow')??[]))
+const followRef=useRef<FollowEntry[]>(bootSnapRef.current.follow)
 function saveFollow(next:FollowEntry[]){followRef.current=next;Storage.set('vpFollow',next);setFollowList(next)}
  // 追剧打开时定位到的集（线路+集名）：选集区高亮标记，换剧/换源后失效靠 file+vodId 对照。
 const [followMark,setFollowMark]=useState<{file:string,vodId:string,flag:string,epName:string}|null>(null)
@@ -2373,6 +2963,8 @@ else setNotice(msg)
  // 迟到的结果与报错），并把忙碌标记直接转给新的这次。
 async function taskDetail(fn:()=>Promise<void>){
 detailSeq.current++
+// 改点别的剧/源站：作废仍在桥队列里排队的旧详情 job，不让它堵新请求。
+try{cancelHostJobs('detail')}catch(e){}
 const my=++detailTaskSeq.current
 mark('detail',true)
 try{await fn()}catch(e){if(alive.current&&my===detailTaskSeq.current){pushDiag('错误：'+String(e));setDetailErr(friendlyErr(String((e as any)?.message??e)))}}finally{if(alive.current&&my===detailTaskSeq.current)mark('detail',false)}
@@ -2581,7 +3173,7 @@ if(nativeFetchAvailable()){
 const meta=await loadCmsMeta(s)
 if(meta){
 try{
-return await cmsRequest(meta,operation,args,cmsFetchFn,httpHeaders())
+return await cmsRequest(meta,operation,args,cmsFetchFn,operation==='detail'?{...httpHeaders(),timeoutMs:6000}:httpHeaders())
 }catch(e:any){
 if(!isCmsFallback(e))throw e
 pushDiag('CMS 源「'+s.name+'」原生通道失败，回退 Python 通道：'+String(e?.message??e).slice(0,100))
@@ -2611,7 +3203,7 @@ if(!history.length)return
 setStage(history[history.length-1]);setHistory(history.slice(0,-1))
   // 退回列表时退出「选集焦点」：下次进详情要重新看到剧名/简介与源站列表，
   // 而不是停在上次的选集位置、也没有返回入口。
-setEpFocus(false);setDetailErr('');setSwOpen(false);setDetail(null);resumeSearch()
+setEpFocus(false);setDetailErr('');setSwOpen(false);setDetail(null);detailSuspendedRef.current=false;resumeSearch()
 }
 function save(commit=true){
 const a=active.current;if(!a)return
@@ -2622,7 +3214,7 @@ Storage.set('resume',{sourceFile:a.source.file,sourceName:a.source.name,vodId:a.
 writeHistory(entry,commit)
 syncFollowProgress(commit)
 }
-function clearList(){putItems([]);setCategories([]);setDetail(null);setEpisodes([]);setPage(1);setPageCount(1);setMode(null)}
+function clearList(){detailSuspendedRef.current=false;putItems([]);setCategories([]);setDetail(null);setEpisodes([]);setPage(1);setPageCount(1);setMode(null)}
 // 彻底删除一个源：存档文件（及旧版本留在脚本容器里的副本）、源库清单、_index.json、能力标记、
 // 指向它的续播与历史，全部清掉。
 // 和以前的「移除」不同：以前只从清单里划掉，文件还在，重启后被孤儿登记
@@ -3011,8 +3603,9 @@ pushDiag('短时记忆写入失败（'+String(items.length)+' 部）：'+String(
 async function play(s:Source,eps:Episode[],i:number,name:string,seconds=0,vodId=''){
 if(demoBlocked(s)){diagDemoBlocked('play');return}
 pauseSearch()
-liveModeRef.current=false;setLivePlaying(false);setLiveCur(null)
-save();pausePlayback()
+// 视频独立播放器：解析期间不抢占，加载成功才暂停直播/网盘/音乐
+// 保留其画面/频道，不再共用播放器互相关闭。
+save();pauseVideoPlayback()
 const token=++generation.current;setPlayErr('');setPlayWait('');pushDiag('正在解析 '+eps[i].name+'（线路 '+String(eps[i].flag)+'）')
   // 这一条集不通时，就地试同源的其它线路：换源要重新取详情、重新定位集数，代价大得多，
   // 而同一部剧的几条线路通常只是不同 CDN，换一条往往就活了。最多看 3 条，避免越试越慢。
@@ -3126,7 +3719,9 @@ try{(player as any).automaticallyWaitsToMinimizeStalling=false}catch(e){}
   // 并行预热播放列表连接（不阻塞起播）：CDN 首次握手慢时能省几秒。
 if(nativeFetchAvailable()){void nativeFetchRaw({url:picked.u,method:'GET',headers,body:null,timeoutMs:3000}).catch(()=>null)}
 if(!player.setSource(picked.u,{headers}))throw new SourceError('source','无法加载视频地址')
-setPlaying(true)
+audibleOwnerRef.current='video';videoStartedAtRef.current=Date.now();videoHeardRef.current=false
+pauseLivePlayback();pausePikForOther('视频起播，网盘播放已暂停');pauseMusicForOther()
+void activateVpAudioSession();setPipAllowed(true);setPlaying(true)
  // 标题里的「当前播放」直接用按钮上的那个标签：两处永远一致，
  // 不会出现按钮写「145集」、标题写「第145集」这种对不上的情况。
 setPlayEp(epLabelInLine(eps,i))
@@ -3135,30 +3730,89 @@ pushDiag(name+' · '+eps[i].name)
 useEffect(()=>{
 try{
 void (async()=>{
-try{await SharedAudioSession.setCategory("playback",[])}catch(e){}
-try{await SharedAudioSession.setActive(true)}catch(e){}
+await activateVpAudioSession()
 })()
    // 播放错误也写到播放器下方：很多源直链失效只报在播放器里，用户看不到任何文字。
    // 界面上只留一句「哪个源播放失败」，错误码/直链这些细节写进日志文件。
-player.onError=m=>{if(alive.current&&liveModeRef.current){
-const cur=liveCurRef.current
+player.onError=m=>{if(alive.current){setPlayWait('');setPlayErr(String(active.current?.source?.name??'当前源')+' 播放失败，建议换源试试');pushDiag('播放失败：'+m);if(active.current)markPlay(active.current.source.file,false)}}
+player.onEnded=()=>{const a=active.current;if(a&&a.index+1<a.episodes.length)void task('play',()=>play(a.source,a.episodes,a.index+1,a.title,0,a.vodId));else save()}
+livePlayer.onError=m=>{if(!alive.current)return;const cur=liveCurRef.current
 const nextIdx=cur?cur.channel.lines.findIndex((l,i)=>i!==cur.lineIndex&&!liveTriedRef.current[cur.playlistId+'|'+cur.channel.group+'|'+cur.channel.name+'#'+String(i)]):-1
-if(cur&&nextIdx>=0){pushDiag('直播播放失败，自动切线路'+String(nextIdx+1)+'：'+cur.channel.name);setLiveWait('线路'+String(cur.lineIndex+1)+' 失败，自动切线路'+String(nextIdx+1)+'…');void task('play',()=>playLive(cur.playlistId,cur.channel,nextIdx))}
-else{setLiveWait('');setLiveErr('直播播放失败，各线路都试过了，建议换频道或更新直播源');pushDiag('直播播放失败：'+m)}
-}else if(alive.current){setPlayWait('');setPlayErr(String(active.current?.source?.name??'当前源')+' 播放失败，建议换源试试');pushDiag('播放失败：'+m);if(active.current)markPlay(active.current.source.file,false)}};player.onEnded=()=>{if(liveModeRef.current){setLiveWait('');setLiveErr('直播流已结束，可换一条线路，或点「收起」后重新点频道');return}const a=active.current;if(a&&a.index+1<a.episodes.length)void task('play',()=>play(a.source,a.episodes,a.index+1,a.title,0,a.vodId));else save()};
+if(cur&&nextIdx>=0){pushDiag('直播播放失败，自动切线路'+String(nextIdx+1)+'：'+cur.channel.name);setLiveWait('线路'+String(cur.lineIndex+1)+' 失败，自动切线路'+String(nextIdx+1)+'…');void task('play',()=>playLive(cur.playlistId,cur.channel,nextIdx,true))}
+else{setLiveWait('');setLiveErr('直播播放失败，各线路都试过了，建议换频道或更新直播源');pushDiag('直播播放失败：'+m)}}
+livePlayer.onEnded=()=>{setLiveWait('');setLiveErr('直播流已结束，可换一条线路，或点「收起」后重新点频道')}
 }catch(e){pushDiag('播放器初始化异常：'+String(e))}
   // controller 模式下 pipStatus 由系统驱动（didStart/didStop），不再手动绑 pip.onStateChanged。
   // 进度落盘每 5 秒一次，且只写 Storage 不 setState：
   // 每秒 setState 会让 整个源库重新渲染，是卡顿与 Python 调用被拖超时的根源。
 let tick=0
+// 关闭脚本同步清理视频/直播播放器：先落进度，再 pause+stop+dispose。
+// 只 pause/dispose 不够，系统 PiP 仍可能拿着旧播放器继续播。
+const resumeAfterInterruption=()=>{
+if(!audioResumeRef.current&&!liveAudioResumeRef.current)return
+const resumeVideo=audioResumeRef.current,resumeLive=liveAudioResumeRef.current
+audioResumeRef.current=false;liveAudioResumeRef.current=false
+if(audioWatchCancelRef.current){audioWatchCancelRef.current();audioWatchCancelRef.current=null}
+if(!alive.current)return
+void activateVpAudioSession().then(()=>{
+if(!alive.current)return
+// 只恢复中断前在播的那一路（互斥保证至多一路），另一路保持暂停画面。
+if(resumeVideo&&playingRef.current){audibleOwnerRef.current='video';try{player.play()}catch(e){}}
+else if(resumeLive&&livePlayingRef.current){audibleOwnerRef.current='live';try{livePlayer.play()}catch(e){}}
+else return
+pushDiag('音频占用已退出，视频/直播自动恢复播放')
+})
+}
+const offInterruption=addVpAudioInterruptionListener((type)=>{
+if(type==='began'){
+const vst=player.timeControlStatus,lst=livePlayer.timeControlStatus
+const vAud=playingRef.current&&(vst==='playing'||vst==='waitingToPlayAtSpecifiedRate')
+const lAud=livePlayingRef.current&&(lst==='playing'||lst==='waitingToPlayAtSpecifiedRate')
+if(vAud||lAud){
+audioResumeRef.current=!!vAud;liveAudioResumeRef.current=!!lAud
+try{player.pause()}catch(e){}
+try{livePlayer.pause()}catch(e){}
+pushDiag('其他软件占用音频，视频/直播已暂停，退出占用后自动恢复')
+if(audioWatchCancelRef.current)audioWatchCancelRef.current()
+audioWatchCancelRef.current=watchVpAudioInterruptionEnd(resumeAfterInterruption,()=>audioResumeRef.current||liveAudioResumeRef.current)
+}
+}else if(type==='ended'){
+resumeAfterInterruption()
+}
+})
+const unregisterShutdown=registerVpShutdown(()=>{
+audioResumeRef.current=false;liveAudioResumeRef.current=false
+alive.current=false;generation.current++;liveGeneration.current++
+try{save(false)}catch(e){}
+try{player.pause()}catch(e){}
+try{livePlayer.pause()}catch(e){}
+setPipAllowed(false);setLivePipAllowed(false)
+setPlaying(false);setLivePlaying(false)
+try{player.stop()}catch(e){}
+try{livePlayer.stop()}catch(e){}
+try{player.dispose()}catch(e){}
+try{livePlayer.dispose()}catch(e){}
+liveCurRef.current=null;active.current=null
+})
+// 原生控制条续播/暂停走官方状态回调即时仲裁，1 秒轮询作兜底电平仲裁：
+// 手动暂停再续播落在轮询间隔内时跃迁沿会被吞，只靠沿触发互斥失效。
+// 视频/直播各报各的，续播一路暂停其余三路（保留画面）。
+try{player.onTimeControlStatusChanged=(st:string)=>{
+try{handleChannelAudibleState('video',playingRef.current&&(st==='playing'||st==='waitingToPlayAtSpecifiedRate'))}catch(e){}
+}}catch(e){}
+try{livePlayer.onTimeControlStatusChanged=(st:string)=>{
+try{handleChannelAudibleState('live',livePlayingRef.current&&(st==='playing'||st==='waitingToPlayAtSpecifiedRate'))}catch(e){}
+}}catch(e){}
 const t=setInterval(()=>{
 try{
 if(!alive.current)return
 tick++
+handleChannelAudibleState('video',playingRef.current&&(player.timeControlStatus==='playing'||player.timeControlStatus==='waitingToPlayAtSpecifiedRate'))
+handleChannelAudibleState('live',livePlayingRef.current&&(livePlayer.timeControlStatus==='playing'||livePlayer.timeControlStatus==='waitingToPlayAtSpecifiedRate'))
 if(tick%5===0&&active.current)save(false)
 }catch(e){}
 },1000)
-return()=>{alive.current=false;generation.current++;clearInterval(t);try{save(false)}catch(e){}try{player.dispose()}catch(e){}}
+return()=>{offInterruption();if(audioWatchCancelRef.current){audioWatchCancelRef.current();audioWatchCancelRef.current=null}unregisterShutdown();alive.current=false;generation.current++;liveGeneration.current++;clearInterval(t);try{save(false)}catch(e){}try{player.pause()}catch(e){}try{livePlayer.pause()}catch(e){}try{player.stop()}catch(e){}try{livePlayer.stop()}catch(e){}try{player.dispose()}catch(e){}try{livePlayer.dispose()}catch(e){}}
 },[])
 async function browse(toCategory=false){
 setNotice('')
@@ -3233,11 +3887,14 @@ async function keeperDoStart(){
 if(keeperOn||keeperRefsRef.current===0)return
 const setting=keeperSetting()
 const bk:any=(globalThis as any).BackgroundKeeper
+// 每次申请前重读落盘冷却：音乐保活被拒也会写同一键（TF 掉签后
+// 先在音乐侧被拒），只读启动时缓存会让搜索侧再申请一次多弹一回。
+try{keeperBkRejectedAt=Number(Storage.get('vpBkRejectedAt')??0)||0}catch(e){}
 const bkDenied=isBkDenied(keeperBkRejectedAt,Date.now())
 const plan=planKeeper(setting,{
 bkAvailable:!!bk&&typeof bk.keepAlive==='function',
 bkDenied,
-playing:playing||livePlaying,
+playing:playing||livePlaying||pikPlaying,
 })
 if(plan==='none'){setKeeperUi('none');return}
 if(plan==='pip'){
@@ -3327,34 +3984,47 @@ pushDiag('后台保活已按设置关闭')
 void keeperEnqueue(keeperDoStart)
 }
 }
- // 同名合并：同一部剧在几十个源都有，列表里平铺成 N 张一模一样的卡，翻起来又慢又乱。
+ // 播放让行保活小窗：掉签后长任务走小窗保活待命，与视频 PiP 抢系统唯一
+// PiP 位。起播停保活待命（播放器本身保活），停播且仍有任务引用再恢复。
+useEffect(()=>{
+if(playing||livePlaying||pikPlaying){
+if(keeperMode==='pip'&&pipCtl.want){pipCtl.setWant(false);pushDiag('播放让行：停保活小窗待命，避免与视频小窗抢 PiP 位')}
+}else if(keeperMode==='pip'&&keeperRefsRef.current>0&&!pipCtl.want&&!pipCtl.closed){
+pipCtl.setWant(true);pushDiag('停播恢复保活小窗待命（仍有长任务）')
+}
+},[playing,livePlaying,pikPlaying])
+// 同名合并：同一部剧在几十个源都有，列表里平铺成 N 张一模一样的卡，翻起来又慢又乱。
  // 这里按归一化片名合成一张卡，其余源塞进 __variants；详情页里可「按源站换源」。
 function mergeCross(list:CrossItem[],kw=''):CrossItem[]{
 const out:CrossItem[]=[]
 const byKey=new Map<string,CrossItem>()
+// variants 去重用 Set：同名几十源时 some 线性扫是 O(v²)，增量刷新每轮重付。
+const variantSeen=new Map<string,Set<string>>()
 for(const it of list){
 const key=normName(String(it?.vod_name??it?.name??''))||String(it?.vod_id??'')
 if(!key){out.push({...it,__variants:[{name:it.__sourceName,file:it.__sourceFile,item:it}]});continue}
 const cur=byKey.get(key)
 if(!cur){
 const copy:CrossItem={...it,__variants:[{name:it.__sourceName,file:it.__sourceFile,item:it}]}
-byKey.set(key,copy);out.push(copy);continue
+byKey.set(key,copy);out.push(copy)
+variantSeen.set(key,new Set([String(it.__sourceFile)+'|'+String(it.vod_id)]));continue
 }
+const seen=variantSeen.get(key) as Set<string>
+const vkey=String(it.__sourceFile)+'|'+String(it.vod_id)
+if(seen.has(vkey))continue
+seen.add(vkey)
 const vs=cur.__variants as Array<{name?:string,file?:string,item:any}>
-if(vs.some(v=>v.file===it.__sourceFile&&String(v.item?.vod_id)===String(it.vod_id)))continue
 vs.push({name:it.__sourceName,file:it.__sourceFile,item:it})
 }
 if(kw){
 const k=normName(kw)
-const score=(it:CrossItem)=>{
+// 装饰-排序：每条只算一次归一与分数，比较器内重算 normName 是 O(n log n) 次正则链。
+const scoreOf=new Map<CrossItem,number>()
+for(const it of out){
 const n=normName(String(it?.vod_name??it?.name??''))
-if(n===k)return 0
-if(n.startsWith(k))return 1
-if(n.indexOf(k)>=0)return 2
-if(k.indexOf(n)>=0&&n)return 3
-return 4
+scoreOf.set(it,n===k?0:n.startsWith(k)?1:n.indexOf(k)>=0?2:(k.indexOf(n)>=0&&n)?3:4)
 }
-out.sort((a,b)=>score(a)-score(b)
+out.sort((a,b)=>(scoreOf.get(a)??4)-(scoreOf.get(b)??4)
 ||String(a?.vod_name??'').length-String(b?.vod_name??'').length
 ||((b.__variants as any[])?.length??0)-((a.__variants as any[])?.length??0))
 }
@@ -3373,6 +4043,7 @@ if(keeperStarted)void keeperStop()
 }
 async function crossSearchInner(force:boolean,markKeeperStarted:()=>void,keyOverride?:string){
 const key=(keyOverride??query).trim()
+_gsTokenRef.current++ // 入口即作废旧搜索 pump，预处理窗口内旧结果不得写新界面
 stopRef.current=false;setStopping(false);pauseRef.current=false;setSearchPaused(false)
  // 停止信号：按下停止立刻让「等批次返回」的地方放手，不用等 Python 把这一批跑完。
 let releaseStop:null|(()=>void)=null
@@ -3401,6 +4072,15 @@ return
 }
 setNotice('')
 setMode({kind:'cross',key})
+ // 搜索前探活：覆盖导入后旧实例授权失效时，整批只会刷 48 个桥异常；
+ // 先同通道轻探一次，两条通道都失效就直接引导退出重开，不起保活不排批。
+const probe=await probeSearchBridge()
+if(probe.auth){
+setNotice('脚本授权已失效：请完全退出 VPlayer（上滑关闭）后重新打开，再搜索')
+pushDiag('全源搜索未启动：宿主授权失效（Script execution is no longer authorized），已引导完全退出重开；源标记未改动')
+clearTaskProgress('search')
+return
+}
 await detectEgress()
 const caps=loadCaps()
   // 过滤掉已知不可搜的源（与关键词无关）。
@@ -3656,7 +4336,8 @@ if(!res.ok){
 entry={ok:false,items:[],err:String(res.error??'').slice(0,120),ms:sMs}
     // 桥协议错误必须先拦：一次串 payload 就能把大批源记成「批量搜索无结果」，
     // 两轮下来整个源库都被标成不可搜 —— 那不是源的问题，是桥拿错了 payload。
-const proto=/桥协议异常/.test(String(res.error??''))
+const authErr=isHostAuthError(res.error)
+const proto=!authErr&&/桥协议异常/.test(String(res.error??''))
 if(proto)protoBad++
     // 语法错误不是「这次网络不好」：换出口、加并发、再跑一百遍都是同一个错误。
     // 真机上那个全角冒号的源每批都来占一个失败名额，就是因为它只被当成
@@ -3666,7 +4347,7 @@ const fatal=/SyntaxError|IndentationError|TabError|invalid character|invalid syn
     // 本地预算到点（「单源预算 12s 内未返回」）不是网络失败：它是这批没跑完，
     // 换出口也没用。记进 failCount 会把好源标成不可搜，日志还会误报「网络 N 个」。
 const localBudget=/单源预算\s*\d+s\s*内未返回|EarlyCutoff/.test(String(res.error??''))
-if(proto){
+if(proto||authErr){
      // 什么都不记：下一轮还要重搜（源文件、能力标记都保持原样）。
 }else if(localBudget){
      // 同样不记：下一轮还会重搜，源文件与能力标记都保持原样。
@@ -3751,7 +4432,7 @@ const tag=LIVE_ON?('b'+String(idxList[0])+'_'+String(token)):''
 const liveDir=tag?docLiveDir():''
 const file=liveDir?Path.join(liveDir,'.vh_live_'+tag+'.jsonl'):''
 const got=new Set<number>()
-let prev='',tail='',pumping=false,mark=''
+let prevLen=0,prevTail='',tail='',pumping=false,mark=''
 const pump=async()=>{
     // 已按停止：不再把这一批的新结果吸进 per，停在哪就是哪（否则收尾后结果还会继续冒出来）。
 if(!file||pumping||stopRef.current)return
@@ -3760,10 +4441,11 @@ try{
 let text=''
 try{text=await FileManager.readAsString(file)}catch(e){text=''}
 if(!text)return
-if(!text.startsWith(prev)){prev='';tail=''}
-if(text.length<=prev.length)return
-const delta=text.slice(prev.length)
-prev=text
+// 只记长度与尾部指纹：整文件 startsWith 前缀比对每 800ms 全量扫 MB 级文本。
+if(text.length<prevLen||(prevLen>0&&text.slice(Math.max(0,prevLen-64),prevLen)!==prevTail)){prevLen=0;prevTail='';tail=''}
+if(text.length<=prevLen)return
+const delta=text.slice(prevLen)
+prevLen=text.length;prevTail=text.slice(Math.max(0,prevLen-64),prevLen)
 const lines=(tail+delta).split('\n')
 tail=lines.pop()??''
 let fresh=0
@@ -3861,6 +4543,7 @@ let prevEnd=Date.now()
 let pauseWarned=false
   // 用户点了「停止」：跳出批次循环，跳过兜底复搜与代理重试，直接合并已拿到的结果。
 let stopped=false
+let authStopped=false
 for(let b=0;b<targets.length;b+=BATCH){
 if(token!==_gsTokenRef.current)return
 while(pauseRef.current&&!stopRef.current&&token===_gsTokenRef.current)await new Promise(r=>setTimeout(r,300))
@@ -3881,7 +4564,17 @@ const idxAll=slice.map((_,k)=>b+k)
    // diag.log 证明降到 24 后 48 源要分两轮、单源预算仍是 12s，真机加载慢时
    // 第二轮大批源在截止前没返回 → 整批全灭；补测只是把同样的失败再跑一遍、耗时翻倍。
    // 与停止信号 race：按键一停就返回，已到的流式结果保留（Python 那批会在自己的预算内结束）。
-if(keeperOn&&keeperMode==='audio'){try{await (globalThis as any).BackgroundKeeper?.keepAlive?.()}catch(e){}}
+// 每批续期失败（TF 掉签等）立刻记 30 天冷却并切小窗：旧写法吞掉
+// 失败、下一批再申请，掉签后每批都可能弹一次升级提示。
+if(keeperOn&&keeperMode==='audio'){
+try{
+const renewed=await (globalThis as any).BackgroundKeeper?.keepAlive?.()
+if(renewed===false)throw new Error('续期被拒')
+}catch(e){
+keeperDeny();keeperPipStart()
+pushDiag('后台保活（音频）续期失败：30 天内不再申请，改用小窗保活')
+}
+}
 const st=await Promise.race([streamBatch(idxAll,Math.min(CONC,slice.length)),stopSig.then(()=>null)])
 if(token!==_gsTokenRef.current)return
 if(!st||stopRef.current){stopped=true;break}
@@ -3897,10 +4590,10 @@ refreshResult(true)
 batchNo++
    // 宿主授权失效（覆盖安装后旧实例还在跑等）：整批瞬间协议异常，
    // 继续跑完剩余批次只是刷日志，直接停并提示重开脚本。
-if(protoBad>=slice.length&&per.some(x=>x&&/no longer authorized/i.test(String(x.err??'')))){
+if(per.some(x=>x&&isHostAuthError(x.err))){
 pushDiag('宿主授权已失效（Script execution is no longer authorized）：请完全退出脚本后重新打开再搜')
-setNotice('脚本授权已失效，请退出脚本重新打开后再搜索')
-stopped=true
+setNotice('脚本授权已失效：请完全退出 VPlayer（上滑关闭）后重新打开，再搜索')
+stopped=true;authStopped=true
 break
 }
 if(batchNo===1&&lastSearchChannel()!=='shell')pushDiag('子进程通道未生效（Shell 里跑不起 python），已回退内嵌解释器')
@@ -4000,7 +4693,7 @@ else if(waited>1.5)pushDiag('等待上一批线程回收 '+waited.toFixed(1)+'s'
 prevEnd=Date.now()
 }
 if(synBad)pushDiag('语法错误源 '+String(synBad)+' 个：已直接标记为不可搜（编译失败不是网络问题，重试无意义；源文件修好后到源库展开「全部源」点「重置」重新探测）')
-if(protoBad)pushDiag('桥协议异常 '+String(protoBad)+' 个：这次拿回来的不是搜索结果的 payload（源标记未被改动，重搜即可）')
+if(protoBad&&!authStopped)pushDiag('桥协议异常 '+String(protoBad)+' 个：这次拿回来的不是搜索结果的 payload（源标记未被改动，重搜即可）')
   // 一行汇总：加载合计 vs 批耗时。加载占比高 = 慢在源加载（GIL 串行，加并发没用）；
   // 批耗时明显大于加载 = 慢在网络尾延迟（少几个极慢的源就能翻倍提速）。
 if(agg.length){
@@ -4116,13 +4809,13 @@ setNotice(pathBad?'0 条命中：源文件路径失效（源库有条目但文�
 :'0 条命中：换个关键词试试，或确认源本身有这部资源')
 }
   // 停止后的可见反馈：说明停在第几批、已跑完的源结果都留着，再点一次全源搜索会重新遍历。
-if(stopped){
+if(stopped&&!authStopped){
 const doneBatches=batchNo
 setNotice('已停止：跑完 '+String(doneBatches)+'/'+String(Math.ceil(targets.length/BATCH))+' 批，这些源的结果已保留')
 }
-if(errTop.length)pushDiag('失败原因 TOP'+String(errTop.length)+'：'+errTop.map(e=>String(e[1])+'× '+e[0]).join('  |  '))
+if(errTop.length&&!authStopped)pushDiag('失败原因 TOP'+String(errTop.length)+'：'+errTop.map(e=>String(e[1])+'× '+e[0]).join('  |  '))
   // 还有源直连不通：直接告诉用户下一步怎么做，不用去翻诊断猜。
-if(stillFail){
+if(stillFail&&!authStopped){
    // 只说还剩多少源连不上：后面那句「去填代理」既占屏又常常不对（有的源本来就失效），
    // 真正的动因和明细都在日志文件里。
 if(netFail*2>=stillFail)pushDiag('仍有 '+String(stillFail)+' 个源连不上')
@@ -4151,12 +4844,13 @@ pushDiag(String(c.type_name??'分类')+'：'+String((data.list??[]).length)+' �
  // 从指定源站取详情与选集：同名合并后由用户点选源站时调用，单源结果也走这条。
 async function detailFrom(src:Source,vodId:string,locate?:FollowEntry):Promise<boolean>{
 if(demoBlocked(src)){diagDemoBlocked('detail');return false}
+const detailStartedAt=Date.now()
 const my=++detailSeq.current
 setDetailErr('');setDetailWait('')
 let done=false
 const soft=setTimeout(()=>{
 if(done||my!==detailSeq.current)return
-setDetailWait(String(src.name)+' 返回较慢，仍在等待…（最多再等 18 秒）')
+setDetailWait(String(src.name)+' 返回较慢，仍在等待…（最多再等 33 秒）')
 },DETAIL_TIMEOUT)
 let data:any
 try{
@@ -4176,6 +4870,7 @@ if(my!==detailSeq.current)return false
 setDetailWait('')
 const v=data?.list?.[0];if(!v)throw new SourceError('source','详情为空'+diagHint('详情'))
 const eps=parseEpisodes(v);setDetail(thaw(v));setEpisodes(thaw(eps))
+diagTiming('详情·取选集',detailStartedAt,String(eps.length)+' 集')
   // 追剧定位：优先同线路同集名，其次同线路序号，再退集名/旧 epIndex；定位到就切线路+翻页+标记。
 let located:Episode|null=null
 if(locate&&(locate.epName||locate.flag)){
@@ -4204,7 +4899,12 @@ const mark=String(v.vod_remarks??'')
 if(last)pushDiag((mark?mark+'　':'')+'上次看到第 '+(last.epIndex+1)+' 集《'+last.epName+'》')
 else pushDiag(String(v.vod_remarks??'')||('目录 '+String(eps.length)+' 集'))
   // 已经在详情页里换源/点源站时不要再压一层返回栈：否则「← 返回」要按两次才回到列表。
-if(stage!=='detail')go('detail')
+  // 加载期间切过子 tab：stage 已退回 home。当前正停在「发现」就直接恢复详情；
+  // 停在别的子 tab/模块则记悬挂，回「发现」时再恢复，选集不丢、不回退结果页。
+if(stageRef.current!=='detail'){
+if(drawerRef.current==='home'&&videoSubRef.current==='discover'){detailSuspendedRef.current=false;setStage('detail')}
+else detailSuspendedRef.current=true
+}else detailSuspendedRef.current=false
 return true
 }
 // 用户点了某个源站：只有这时才真正请求这个源（此前一个源都不碰）。
@@ -4218,6 +4918,7 @@ setPickPending(false)
  // 勾完源站就收起展开的源列表、把选集顶上来：这是「选源 → 看选集」的主线，
  // 别让用户勾完还留在一屏按钮里找选集在哪。
 setVsOpen(false)
+detailSuspendedRef.current=true
 pushDiag('取选集：'+String(src.name))
  // detailFrom 返回 false = 等待期间又点了别的源站，这次结果已作废：不要再把人拽去选集。
 if(!await detailFrom(src,String(v?.item?.vod_id??'')))return
@@ -4289,6 +4990,8 @@ pushDiag('播放中换源：'+src.name+' · 第 '+String(ni+1)+' 集《'+eps[ni]
 await play(src,eps,ni,String(vv.vod_name??''),0,vodId)
 }
 async function open(item:any){
+// 加载开始即记悬挂：中途切 tab/模块，回来恢复详情而非结果页。
+detailSuspendedRef.current=true
 pauseSearch()
   // 全源结果的详情必须走它自己的源：结果来自几十个源，若仍用当前源
   // （常见是内置源）去请求别人的 vod_id，会直接抛「目录不可用」。
@@ -4312,6 +5015,7 @@ setPickPending(true)
 setDetail(thaw({...item}))
 setEpisodes([]);setLine('默认');setEpPage(1);setEpFilter('');setPlayEp('')
 pushDiag('同名合并 '+String(vs.length)+' 个源站：先在详情页选一个源站，再取选集')
+detailSuspendedRef.current=false
 go('detail')
 return
 }
@@ -4458,15 +5162,27 @@ setNotice('自检在「'+step+'」失败：'+String((e as any)?.message??e))
 }
 }
 // 线路按「直链比例」排序：直链线路不用再解析播放页，播放成功率高得多，先摆上来。
+// 轻常驻：选集派生（线路统计/标签/重排）只在视频详情页构造，
+// 其它模块/子 tab 期间不为隐藏的详情页算一遍；播放仓状态（active/player）不受影响。
+const needDetail=drawer==='home'&&stage==='detail'
+// 详情派生缓存：线路统计对每条线路全表扫描+逐集正则、选集重排全量排序，
+// 此前每次根渲染重算（播放/进度/通知都陪跑）。按 episodes 引用+line 缓存，
+// 集表或线路不变直接复用；episodes 每次详情加载都是新数组，引用即版本。
+const detailDerivedRef=useRef<any>(null)
+if(needDetail&&(!detailDerivedRef.current||detailDerivedRef.current.eps!==episodes||detailDerivedRef.current.line!==line)){
 const flagsAll=episodes.map(e=>e.flag).filter((f,i,all)=>all.indexOf(f)===i)
 const flagStat:Record<string,{ok:number,total:number,r:number}>={}
 for(const f of flagsAll){const d=lineDirect(episodes,f);flagStat[f]={ok:d.ok,total:d.total,r:d.total?d.ok/d.total:0}}
-const flags=[...flagsAll].sort((a,b)=>flagStat[b].r-flagStat[a].r)
-// 没有播放地址的集点了必然报「源未返回 HTTP 视频地址」，干脆不画成按钮。
 const usable=episodes.filter(e=>!!e.id)
+detailDerivedRef.current={eps:episodes,line,flags:[...flagsAll].sort((a,b)=>flagStat[b].r-flagStat[a].r),flagStat,usable,shown:epArrange(usable.filter(e=>e.flag===line))}
+}
+const flags=needDetail?detailDerivedRef.current.flags:[]
+const flagStat:Record<string,{ok:number,total:number,r:number}>=needDetail?detailDerivedRef.current.flagStat:{}
+// 没有播放地址的集点了必然报「源未返回 HTTP 视频地址」，干脆不画成按钮。
+const usable=needDetail?detailDerivedRef.current.usable:[]
 const epNoUrl=episodes.length-usable.length
 // 显示顺序自动重排（去重+按集号升序+番外靠后，见 share.epArrange）；播放按对象定位不受影响。
-const shown=epArrange(usable.filter(e=>e.flag===line))
+const shown=needDetail?detailDerivedRef.current.shown:[]
  // 手动切换线路：只改选集列表不算生效——正在播放时要把当前集换到新线路接着播
  // （同名集优先，找不到按该线路内序号），并保留播放位置。
 const switchLine=(f:string)=>{
@@ -4487,9 +5203,14 @@ void task('play',()=>play(detailSource,usable,usable.indexOf(target),String(deta
 const curStat=flagStat[line]??{ok:0,total:0,r:0}
  // 剧集网格按设备：手机 4 列 48 集/页原样，iPad 宽屏 8 列 96 集/页（labels.epGrid）。
 const epG=epGrid(deviceWidth())
+const epPairsRef=useRef<any>(null)
+if(needDetail&&(!epPairsRef.current||epPairsRef.current.shown!==shown)){
 const epAllLabels=epLabels(shown.map(e=>e.name))
-const epPairs=shown.map((e,i)=>({e:e,label:epAllLabels[i]}))
-const epShownPairs=epFilter.trim()?epPairs.filter(x=>(x.e.name+' '+x.label).toLowerCase().indexOf(epFilter.trim().toLowerCase())>=0):epPairs
+epPairsRef.current={shown,pairs:shown.map((e,i)=>({e:e,label:epAllLabels[i]}))}
+}
+const epPairs=epPairsRef.current?epPairsRef.current.pairs:[]
+const epQ=needDetail?epFilter.trim().toLowerCase():''
+const epShownPairs=epQ?epPairs.filter(x=>(x.e.name+' '+x.label).toLowerCase().indexOf(epQ)>=0):epPairs
 const epPageCount=Math.max(1,Math.ceil(epShownPairs.length/epG.page))
  // 集数变少（切线路/换剧）时页码可能越界，夹到合法范围，避免翻出空白页。
 const epPageSafe=Math.min(Math.max(1,epPage),epPageCount)
@@ -4507,67 +5228,67 @@ return !!(followMark&&followMark.file===detailSource.file&&followMark.vodId===St
 }
  // 源库过滤：按名称大小写不敏感包含；空串不过滤。
  // 置顶的源排最前（稳定排序，其余保持源库原顺序）：几百条里置顶的那几个要一眼能找到。
-const filteredSources=(libFilter.trim()?sources.filter(s=>s.name.toLowerCase().indexOf(libFilter.trim().toLowerCase())>=0||(siteMap[s.file]?.host??'').indexOf(libFilter.trim().toLowerCase())>=0):sources)
-.slice().sort((a,b)=>pinRank(a.file)-pinRank(b.file))
+const needLib=drawer==='home'&&(videoSub==='mine'||homePick)
+// 源库过滤+置顶排序缓存：几百源 filter+sort 此前每渲染重跑，导入进度 tick 期间陪跑每一 tick。
+const libDerivedRef=useRef<any>(null)
+if(needLib&&(!libDerivedRef.current||libDerivedRef.current.sources!==sources||libDerivedRef.current.filter!==libFilter||libDerivedRef.current.pins!==pins||libDerivedRef.current.siteMap!==siteMap)){
+libDerivedRef.current={sources,filter:libFilter,pins,siteMap,list:(libFilter.trim()?sources.filter(s=>s.name.toLowerCase().indexOf(libFilter.trim().toLowerCase())>=0||(siteMap[s.file]?.host??'').indexOf(libFilter.trim().toLowerCase())>=0):sources)
+.slice().sort((a,b)=>pinRank(a.file)-pinRank(b.file))}
+}
+const filteredSources=needLib?libDerivedRef.current.list:[]
  // 全部源翻页：每页 50 条。几百条一次全渲染会吃爆内存（真机在源库页闪退过），
  // 翻页后每页只画 50 行，过滤/置顶顺序不变。
 const LIB_PAGE=50
 const libPages=Math.max(1,Math.ceil(filteredSources.length/LIB_PAGE))
 const libPageCur=Math.min(libPage,libPages-1)
 const libShown=filteredSources.slice(libPageCur*LIB_PAGE,libPageCur*LIB_PAGE+LIB_PAGE)
-const libPager=libPages>1?<HStack spacing={6}>
-<Button title="上一页" buttonStyle="bordered" controlSize="small" disabled={libPageCur<=0} action={()=>setLibPage(libPageCur-1)}/>
-<Text font="caption" foregroundStyle="systemGray">{'第 '+String(libPageCur+1)+' / '+String(libPages)+' 页 · 共 '+String(filteredSources.length)+' 条'}</Text>
-<Spacer/>
-<Button title="下一页" buttonStyle="bordered" controlSize="small" disabled={libPageCur>=libPages-1} action={()=>setLibPage(libPageCur+1)}/>
-</HStack>:null
+const libPager=libPages>1?<VpPager label={'第 '+String(libPageCur+1)+' / '+String(libPages)+' 页 · 共 '+String(filteredSources.length)+' 条'} prevDisabled={libPageCur<=0} nextDisabled={libPageCur>=libPages-1} onPrev={()=>setLibPage(libPageCur-1)} onNext={()=>setLibPage(libPageCur+1)}/>:null
 // 只统计「还在源库里」的置顶：删掉的源不必把标题上的数字撑大。
-const pinsLive=pins.filter(f=>sources.some(s=>s.file===f)).length
-const siteGroups=(()=>{const map=new Map<string,{site:string,kind:string,names:string[]}>();const unparsed:string[]=[]
+const pinsLive=needLib?(()=>{const files=new Set(sources.map(s=>s.file));return pins.filter(f=>files.has(f)).length})():0
+const siteGroups=(needLib&&videoSub==='mine')?(()=>{const map=new Map<string,{site:string,kind:string,names:string[]}>();const unparsed:string[]=[]
 for(const src of sources){if(src.file===bi.file)continue;const hit=siteMap[src.file]
 if(!hit){unparsed.push(src.name);continue}
 const g=map.get(hit.site);if(g)g.names.push(src.name);else map.set(hit.site,{site:hit.site,kind:hit.kind,names:[src.name]})}
-return {groups:[...map.values()],unparsed}})()
+return {groups:[...map.values()],unparsed}})():{groups:[],unparsed:[]}
 const siteRows=siteGroups.groups.filter(g=>!siteFilter.trim()||g.site.toLowerCase().indexOf(siteFilter.trim().toLowerCase())>=0||g.names.some(n=>n.toLowerCase().indexOf(siteFilter.trim().toLowerCase())>=0))
 const sitePages=Math.max(1,Math.ceil(siteRows.length/LIB_PAGE))
 const sitePageCur=Math.min(sitePage,sitePages-1)
 const siteShown=siteRows.slice(sitePageCur*LIB_PAGE,sitePageCur*LIB_PAGE+LIB_PAGE)
-const siteParsed=sources.filter(s=>s.file!==bi.file&&siteMap[s.file]).length
-const siteTotal=sources.filter(s=>s.file!==bi.file).length
+const siteParsed=needLib?sources.filter(s=>s.file!==bi.file&&siteMap[s.file]).length:0
+const siteTotal=needLib?Math.max(0,sources.length-(sources.some(s=>s.file===bi.file)?1:0)):0
   // 「搜索」段就地换源与源库全部源共用同一套翻页（每页 50 条）与过滤。
 const pickPool=sources
-const pickFiltered=libFilter.trim()?pickPool.filter(s=>s.name.toLowerCase().indexOf(libFilter.trim().toLowerCase())>=0||(siteMap[s.file]?.host??'').indexOf(libFilter.trim().toLowerCase())>=0):pickPool
+const pickFiltered=filteredSources // 与源库共用过滤+置顶排序，不再同表算第二遍
 const pickPages=Math.max(1,Math.ceil(pickFiltered.length/LIB_PAGE))
 const pickPageCur=Math.min(Math.max(0,libPage),pickPages-1)
 const homePickShown=pickFiltered.slice(pickPageCur*LIB_PAGE,pickPageCur*LIB_PAGE+LIB_PAGE)
-const pickPager=pickPages>1?<HStack spacing={8}>
-<Button title="上一页" buttonStyle="bordered" controlSize="small" disabled={pickPageCur<=0} action={()=>setLibPage(pickPageCur-1)}/>
-<Text font="caption" foregroundStyle="systemGray">{'第 '+String(pickPageCur+1)+' / '+String(pickPages)+' 页 · 共 '+String(pickFiltered.length)+' 条'}</Text>
-<Button title="下一页" buttonStyle="bordered" controlSize="small" disabled={pickPageCur>=pickPages-1} action={()=>setLibPage(pickPageCur+1)}/>
-</HStack>:null
+const pickPager=pickPages>1?<VpPager label={'第 '+String(pickPageCur+1)+' / '+String(pickPages)+' 页 · 共 '+String(pickFiltered.length)+' 条'} prevDisabled={pickPageCur<=0} nextDisabled={pickPageCur>=pickPages-1} onPrev={()=>setLibPage(pickPageCur-1)} onNext={()=>setLibPage(pickPageCur+1)}/>:null
 // 源库首页只标「当前源」：具体切哪个源统一在「全部源」展开后的列表里点。
 // （早先在这里摆过一排源名按钮，与展开列表重复，已经删掉。）
  // 用户自己导入的源数（不含内置示例源）：全删只清这批，按钮的文案与是否可点都用它。
-const userSourceCount=sources.filter(s=>s.file!==bi.file).length
+const userSourceCount=siteTotal||Math.max(0,sources.length-(sources.some(s=>s.file===bi.file)?1:0))
  // 能力标记整棵树读一次：之前在每行里各调一次 loadCaps()，源一多每次渲染要读几百次 Storage。
-const capsView=loadCaps()
+const capsView=needLib?loadCaps():{}
  // 编译不过的源（why=syntax）：只有这类才值得「清理坏源」，站点不支持搜索的不算。
-const badSrcCount=sources.filter(s=>s.file!==bi.file&&capsView[s.file]?.why==='syntax').length
+const badSrcCount=needLib?sources.filter(s=>s.file!==bi.file&&capsView[s.file]?.why==='syntax').length:0
  // 播放器里「换源」按钮的文案：单源结果时不该摆一个点不动的按钮，多源时显示源站数。
 const swTitle=variants.length>1?(swOpen?'收起换源':'换源 '+String(variants.length)):'换源'
 const playingView=playing?[
   // 搜索/分类有结果时自动切到 result 内容态，底部子 tab 同步到「发现」（结果区归发现）。
-<Section>
-{<AVPlayerView player={player} pipStatus={pipStatus} renderingMode="controller" showsPlaybackControls canStartPictureInPictureAutomaticallyFromInline frame={{height:280}}/>}
-<HStack spacing={6}>
-<Button title="上一集" buttonStyle="bordered" controlSize="small" disabled={busy.play} action={()=>{const a=active.current;if(a&&a.index>0)void task('play',()=>play(a.source,a.episodes,a.index-1,a.title,0,a.vodId))}}/>
-<Button title="下一集" buttonStyle="bordered" controlSize="small" disabled={busy.play} action={()=>{const a=active.current;if(a&&a.index+1<a.episodes.length)void task('play',()=>play(a.source,a.episodes,a.index+1,a.title,0,a.vodId))}}/>
-<Button buttonStyle="bordered" controlSize="small" title={swTitle} disabled={variants.length<2} action={()=>setSwOpen(!swOpen)}/>
-{followTarget()?<Button title={isFollowing()?'取消收藏':'收藏'} buttonStyle="bordered" controlSize="small" action={toggleFollow}/>:null}
-<Button title="收起" buttonStyle="bordered" controlSize="small" action={()=>{
+<Section key="vpPlayingSection">
+{videoPlayerView()}
+<HStack spacing={10}>
+{/* 纯图标排：文字钮窄屏换行竖排，含义走无障碍标签，换源数并入标签。 */}
+<VpIconButton icon="backward.end.fill" label="上一集" disabled={busy.play} action={()=>{const a=active.current;if(a&&a.index>0)void task('play',()=>play(a.source,a.episodes,a.index-1,a.title,0,a.vodId))}}/>
+<VpIconButton icon="forward.end.fill" label="下一集" disabled={busy.play} action={()=>{const a=active.current;if(a&&a.index+1<a.episodes.length)void task('play',()=>play(a.source,a.episodes,a.index+1,a.title,0,a.vodId))}}/>
+<VpIconButton icon="arrow.triangle.2.circlepath" label={swTitle} selected={swOpen} disabled={variants.length<2} action={()=>setSwOpen(!swOpen)}/>
+{followTarget()?<VpIconButton icon={isFollowing()?'heart.fill':'heart'} label={isFollowing()?'取消收藏':'收藏'} selected={isFollowing()} action={toggleFollow}/>:null}
+{stage!=='detail'&&episodes.length?<VpIconButton icon="list.bullet.rectangle" label="选集" action={()=>{setVideoSub('discover');setHomeTab(items.length?'result':'category');setStage('detail')}}/>:null}
+<Spacer/>
+<VpIconButton icon="chevron.down" label="收起" action={()=>{
      // 「收起」= 结束这次观看：停播并回到列表。搜索结果不在这里清 ——
      // 除非用户再搜一次，全源结果要一直留着，回来还能接着点别的剧。
-generation.current++;pausePlayback();save();setPlaying(false);setSwOpen(false);setPlayErr('');setPlayEp('')
+save();generation.current++;setPipAllowed(false);pauseVideoPlayback();setSwOpen(false);setPlayErr('');setPlayEp('');try{player.stop()}catch(e){}setPlaying(false)
 const keep=homeTab==='result'&&items.length>0
 if(keep){setDetail(null);setEpisodes([]);setHistory([]);setStage('home')}
 else{
@@ -4584,7 +5305,7 @@ const curKey=String(detailSource.file)+'|'+String(detail?.vod_id)
 const list=srcStations()
     // 全部列出来：卡住的源往往排在后面，只给前 12 个等于逼用户退出去再找一遍。
 return <VStack alignment="leading" spacing={6}>
-<Text font="caption" foregroundStyle="systemGray">{'正在用：'+String(detailSource.name??'')+'，共 '+String(list.length)+' 个源站。点哪个就地换哪个，接着播同一集（找不到同名集就按原序号）。'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'正在用：'+String(detailSource.name??'')+'，共 '+String(list.length)+' 个源站。点哪个就地换哪个，接着播同一集（找不到同名集就按原序号）。'}</Text>
 {chunk(list,2).map((row,ri)=><HStack key={'sw'+String(ri)} spacing={8}>
 {row.map(x=>{
 const cur=keyOf(x.v)===curKey
@@ -4593,8 +5314,8 @@ const dead=capsView[x.v.file]?.searchable===false&&capsView[x.v.file]?.why!=='de
        // 耗时放在按钮后面：既看得出排序依据，也不至于把站名挤掉。
 const msTxt=x.ms<1e9?((x.ms/1000).toFixed(1)+'s'):''
 return <HStack key={'swb'+keyOf(x.v)} spacing={4}>
-<Button title={(cur?'✓ ':'')+x.nm+(dead?' ✕':'')} buttonStyle={cur?'borderedProminent':'bordered'} controlSize="small" frame={{width:146}} disabled={busy.play} action={vpGuarded(()=>{if(cur)return;void task('play',()=>switchSource(x.v))})}/>
-{msTxt?<Text font="caption2" foregroundStyle="systemGray" frame={{width:34}}>{msTxt}</Text>:null}
+<Button title={(cur?'✓ ':'')+x.nm+(dead?' ✕':'')} accessibilityLabel={x.nm+(dead?'，不可搜索':'')} accessibilityAddTraits={cur?'isSelected':undefined} buttonStyle={cur?'borderedProminent':'bordered'} controlSize="small" frame={{width:146}} disabled={busy.play} action={vpGuarded(()=>{if(cur)return;void task('play',()=>switchSource(x.v))})}/>
+{msTxt?<Text font="caption2" foregroundStyle={VP_SECONDARY} frame={{width:34}}>{msTxt}</Text>:null}
 </HStack>
 })}
 </HStack>)}
@@ -4603,8 +5324,13 @@ return <HStack key={'swb'+keyOf(x.v)} spacing={4}>
 </Section>
 ]:[]
  // 追剧就地筛选：按剧名/源名包含，空串不过滤（与源库过滤同口径）。
-const followShown=followFilter.trim()?followList.filter(f=>(f.title+' '+f.sourceName).toLowerCase().indexOf(followFilter.trim().toLowerCase())>=0):followList
-const browseView=[
+const followKey=followFilter.trim().toLowerCase()
+const followAll=(drawer==='home'&&videoSub!=='mine')?(followKey?followList.filter(f=>(f.title+' '+f.sourceName).toLowerCase().indexOf(followKey)>=0):followList):[]
+const followShown=followAll.slice(0,followLimit)
+// 轻常驻（视图构造层）：以下各模块视图只在成为当前抽屉/子 tab 时才构造 JSX 树，
+// 隐藏模块返回空数组——状态都在 App 层仓里，切回来原样恢复，不丢搜索/播放/队列。
+// 此前每次渲染（搜索进度、日志、播放状态变化）都要把全部模块的视图树构造一遍。
+const browseView=(drawer==='home'&&stage!=='detail'&&videoSub!=='mine')?[
 <Section>
 {/* 视频导航只用底部子 tab（返回/搜索/发现/追剧/我的），不再叠加顶部五段控件重复切换。 */}
 {notice?<VpStatus icon={vpNoticeTone(notice)==='systemGreen'?'checkmark.circle.fill':'info.circle.fill'} text={notice} color={vpNoticeTone(notice)} onClose={()=>setNotice('')}/>:null}
@@ -4620,7 +5346,7 @@ return <HStack spacing={8}>
 <Spacer/>
 <Button title={stopping?'停止中…':'停止'} buttonStyle="bordered" role="destructive" disabled={stopping} action={()=>{
       // 同一帧做三件事：亮「停止中…」、置标记、放掉「等批次返回」的 await。
-setStopping(true);stopRef.current=true
+setStopping(true);stopRef.current=true;_gsTokenRef.current++ // 停止即作废后台批次，收尾复位 stopRef 后旧 pump 不得恢复写 UI
 if(stopSignalRef.current)stopSignalRef.current()
       // 停止即回搜索内容态（子 tab 同步到「搜索」），并让 List 重建回顶部看搜索框；已到手的结果留在「发现」。
 setHomeTab('home');jumpTop()
@@ -4628,14 +5354,14 @@ setHomeTab('home');jumpTop()
 </HStack>
 })():null}
 {busy.result&&keeperStatusText(keeperUi)?<HStack spacing={8}>
-<Text font="caption2" foregroundStyle="systemGray">{keeperStatusText(keeperUi)}</Text>
+<Text font="caption2" foregroundStyle={VP_SECONDARY}>{keeperStatusText(keeperUi)}</Text>
 <Spacer/>
 {keeperUi==='pip-closed'||keeperUi==='pip-failed'?<Button title="重新开启" buttonStyle="bordered" controlSize="small" action={()=>pipCtl.reopen()}/>:null}
 </HStack>:null}
-   {/* 进度条只读 lib（导入/清理/分享）：搜索进度只在上面搜索行一份，不再双显；备份/还原的 version 不进视频页。 */}
+   {/* 进度条只读 lib（导入/清理/备份）：搜索进度只在上面搜索行一份，不再双显；备份/还原的 version 不进视频页。 */}
 {progressMap.lib?<VStack alignment="leading" spacing={6}>
 <VpProgress label={progressMap.lib.label} pct={progressMap.lib.pct}/>
-{keeperStatusText(keeperUi)?<HStack spacing={8}><Text font="caption2" foregroundStyle="systemGray">{keeperStatusText(keeperUi)}</Text><Spacer/>{keeperUi==='pip-closed'||keeperUi==='pip-failed'?<Button title="重新开启" buttonStyle="bordered" controlSize="small" action={()=>pipCtl.reopen()}/>:null}</HStack>:null}
+{keeperStatusText(keeperUi)?<HStack spacing={8}><Text font="caption2" foregroundStyle={VP_SECONDARY}>{keeperStatusText(keeperUi)}</Text><Spacer/>{keeperUi==='pip-closed'||keeperUi==='pip-failed'?<Button title="重新开启" buttonStyle="bordered" controlSize="small" action={()=>pipCtl.reopen()}/>:null}</HStack>:null}
 </VStack>:null}
 </Section>,
 homeTab==='home'?<Section>
@@ -4660,7 +5386,7 @@ pushDiag(homePick?'选源：收起抽屉':'选源：展开抽屉')
 </HStack>}
 {searchHist.length&&!busy.result?<VStack alignment="leading" spacing={6}>
 <HStack spacing={8}>
-<Text font="caption" foregroundStyle="systemGray">搜索历史</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>搜索历史</Text>
 <Spacer/>
 <Button title="清除" buttonStyle="bordered" controlSize="small" role="destructive" action={()=>{Storage.set('vpSearchHistory',[]);setSearchHist([]);pushDiag('搜索历史已清除')}}/>
 </HStack>
@@ -4670,11 +5396,11 @@ pushDiag(homePick?'选源：收起抽屉':'选源：展开抽屉')
 </VStack>:null}
    {/* 就地换源列表：与源库全部源共用每页 50 条翻页，过滤框在第一行。 */}
 {homePick&&!busy.result?<VStack alignment="leading" spacing={6}>
-<Text font="caption2" foregroundStyle="systemGray">{'当前源：'+source.name}</Text>
+<Text font="caption2" foregroundStyle={VP_SECONDARY}>{'当前源：'+source.name}</Text>
 <VpSearch title="按名称或源站域名过滤" value={libFilter} onChanged={(v:string)=>{setLibFilter(v);setLibPage(0)}} onClear={()=>{setLibFilter('');setLibPage(0)}}/>
 {pickPager}
 {homePickShown.length?homePickShown.map(s=><Button key={s.file} title={(source.file===s.file?'✓ ':'')+s.name} buttonStyle="bordered" disabled={busy.lib} action={()=>pickHomeSource(s)}/>):(libFilter.trim()?<VpEmpty icon="magnifyingglass" title="没有匹配的源" desc={'没有名称或域名包含「'+libFilter.trim()+'」的源，换个关键词或清除筛选。'} actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>{setLibFilter('');setLibPage(0)}}/>:<VpEmpty icon="tray" title="暂无视频源" desc="源库还是空的：到底部「我的」导入源文件或订阅链接，导入后就能在这里选源搜索。"/>)}
-<Text font="caption2" foregroundStyle="systemGray">
+<Text font="caption2" foregroundStyle={VP_SECONDARY}>
 {'共 '+String(pickFiltered.length)+' 个源'+(libFilter.trim()?'（已按「'+libFilter.trim()+'」过滤）':'，点名字即切换')}
 </Text>
 {pickPager}
@@ -4682,21 +5408,22 @@ pushDiag(homePick?'选源：收起抽屉':'选源：展开抽屉')
 </Section>:null,
 homeTab==='follow'?<Section>
 <VpHead title="追剧" subtitle="收藏的剧，点开接着看" right={followList.length?String(followList.length)+' 部':''}/>
-{followList.length>6?<VpSearch title="筛选追剧（剧名或源名）" value={followFilter} onChanged={setFollowFilter} onClear={()=>setFollowFilter('')}/>:null}
+{followList.length>6?<VpSearch title="筛选追剧（剧名或源名）" value={followFilter} onChanged={(v:string)=>{setFollowFilter(v);setFollowLimit(60)}} onClear={()=>{setFollowFilter('');setFollowLimit(60)}}/>:null}
 {followShown.length?followShown.map(f=><HStack key={f.sourceFile+'|'+f.vodId} spacing={8}>
-<Button buttonStyle="borderless" disabled={busy.detail} action={vpGuarded(()=>void taskDetail(()=>openFollow(f)))}>
+<Button buttonStyle="borderless" action={vpGuarded(()=>void taskDetail(()=>openFollow(f)))}>
 <HStack spacing={8} contentShape="rect">
-{f.pic?<Image imageUrl={f.pic} resizable scaleToFill frame={{width:44,height:60}} clipShape={{type:'rect',cornerRadius:8} as any}/>:<VStack frame={{width:44,height:60}} background={{style:VP_TRACK,shape:{type:'rect',cornerRadius:8}} as any}><Image systemName="play.rectangle" foregroundStyle={VP_SECONDARY}/></VStack>}
+{f.pic&&vpCoverGate.shouldLoad(f.pic)?<Image imageUrl={coverThumbUrl(f.pic,120)} resizable scaleToFill frame={{width:44,height:60}} clipShape={{type:'rect',cornerRadius:8} as any}/>:<VStack frame={{width:44,height:60}} background={{style:VP_TRACK,shape:{type:'rect',cornerRadius:8}} as any}><Image systemName="play.rectangle" foregroundStyle={VP_SECONDARY}/></VStack>}
 <VStack alignment="leading" spacing={2}>
-<Text font={16} fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{f.title}</Text>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{f.sourceName+(f.flag?' · '+lineLabel(f.flag,0):'')+(f.epName?' · 看到《'+f.epName+'》':'')}</Text>
+<Text font="callout" fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{f.title}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{f.sourceName+(f.flag?' · '+lineLabel(f.flag,0):'')+(f.epName?' · 看到《'+f.epName+'》':'')}</Text>
 </VStack>
 <Spacer/>
-<Text font="caption" foregroundStyle="systemGray">{'›'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'›'}</Text>
 </HStack>
 </Button>
 <Button title="取消" buttonStyle="bordered" controlSize="small" role="destructive" action={()=>{saveFollow(followRef.current.filter(x=>!(x.sourceFile===f.sourceFile&&x.vodId===f.vodId)));setNotice('已取消追剧：'+f.title)}}/>
 </HStack>):(followList.length?<VpEmpty icon="magnifyingglass" title="没有匹配的追剧" desc={'没有剧名或源名包含「'+followFilter.trim()+'」的收藏。'} actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>setFollowFilter('')}/>:<VpEmpty icon="heart" title="暂无追剧收藏" desc="在详情页或播放器点「收藏」，剧会出现在这里，点开直接接着上次的集数看。" actionTitle="去搜索" actionIcon="magnifyingglass" action={()=>setHomeTab('home')}/>)}
+{followAll.length>followShown.length?<Button title={'显示更多（已显示 '+String(followShown.length)+' / '+String(followAll.length)+'）'} buttonStyle="bordered" action={()=>setFollowLimit(followLimit+60)}/>:null}
 </Section>:null,
 homeTab==='follow'||homeTab==='history'?<Section>
 <VpHead title="观看历史" subtitle="点一条从上次的位置接着播" right={historyList.length?String(Math.min(10,historyList.length))+' 条':''}/>
@@ -4706,12 +5433,12 @@ homeTab==='follow'||homeTab==='history'?<Section>
 {historyList.length?historyList.slice(0,10).map(h=><Button key={h.vodId+'-'+String(h.updatedAt)} buttonStyle="borderless" disabled={busy.play} action={vpGuarded(()=>void task('play',()=>resumeFrom(h)))}>
 <HStack spacing={10} contentShape="rect">
 <Image systemName="clock.arrow.circlepath" foregroundStyle={VP_ACCENT}/>
-<VStack alignment="leading" spacing={3}>
-<Text font={16} fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{h.title}</Text>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{(h.sourceName?h.sourceName+' · ':'')+'第'+String(h.epIndex+1)+'集《'+h.epName+'》'+(h.updatedAt?' · '+hhmm(h.updatedAt):'')}</Text>
+<VStack alignment="leading" spacing={4}>
+<Text font="callout" fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{h.title}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{(h.sourceName?h.sourceName+' · ':'')+'第'+String(h.epIndex+1)+'集《'+h.epName+'》'+(h.updatedAt?' · '+hhmm(h.updatedAt):'')}</Text>
 </VStack>
 <Spacer/>
-<Text font="caption" foregroundStyle="systemGray">{'›'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'›'}</Text>
 </HStack>
 </Button>):<VpEmpty icon="clock" title="暂无历史记录" desc="播过的剧会出现在这里，下次点开直接从上次的位置接着播。" actionTitle="去搜索" actionIcon="magnifyingglass" action={()=>setHomeTab('home')}/>}
 </Section>:null,
@@ -4734,7 +5461,8 @@ homeTab==='result'?(function(){
 const local=!!gsKey||(mode!=null&&mode.kind==='cross')
    // 结果就地筛选：只过滤已到手的结果（全源=全部、单源=本页），不重新请求；
    // 换一批结果时 putItems 已清筛选，不会把新结果藏起来。
-const resShown=resFilter.trim()?items.filter(v=>String(v.vod_name??'').toLowerCase().indexOf(resFilter.trim().toLowerCase())>=0):items
+const resQ=resFilter.trim().toLowerCase()
+const resShown=resQ?items.filter(v=>String(v.vod_name??'').toLowerCase().indexOf(resQ)>=0):items
 const total=local?Math.max(1,Math.ceil(resShown.length/RES_PAGE)):Math.max(1,pageCount)
 const cur=local?Math.min(Math.max(1,resPage),total):Math.min(Math.max(1,page),total)
 const grid=resultGrid()
@@ -4745,7 +5473,7 @@ return <Section>
 <HStack spacing={8}>
 <VStack alignment="leading" spacing={2}>
 <Text font={19} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{title}</Text>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{String(items.length)+' 部'+(resFilter.trim()?' · 筛选后 '+String(resShown.length)+' 部':'')+(busy.result?' · 搜索中…':'')}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{String(items.length)+' 部'+(resFilter.trim()?' · 筛选后 '+String(resShown.length)+' 部':'')+(busy.result?' · 搜索中…':'')}</Text>
 </VStack>
 <Spacer/>
 {gsKey?<Button title="重搜" buttonStyle="bordered" controlSize="small" disabled={busy.result} action={()=>void task('result',()=>crossSearch(true))}/>:null}
@@ -4763,49 +5491,37 @@ return <VStack key={String(v.vod_id??ri*grid.cols+ci)} alignment="center" spacin
       {/* 封面框定宽定高：无封面时同样占位，两列卡片不会高低错位。
           封面本身就是最大命中区，必须与剧名钮同动作：只点剧名才开详情时，
           点封面毫无反应最像「触控不灵敏」。 */}
-<Button buttonStyle="borderless" disabled={busy.detail} action={vpGuarded(()=>void task('detail',()=>open(v)))}>
-{v.vod_pic
-?<Image imageUrl={String(v.vod_pic)} resizable scaleToFill frame={{width:grid.w,height:grid.h}} clipShape={{type:'rect',cornerRadius:12} as any}/>
+<Button buttonStyle="borderless" action={vpGuarded(()=>void taskDetail(()=>open(v)))}>
+{v.vod_pic&&vpCoverGate.shouldLoad(String(v.vod_pic))
+?<Image imageUrl={coverThumbUrl(String(v.vod_pic),grid.w*2)} resizable scaleToFill frame={{width:grid.w,height:grid.h}} clipShape={{type:'rect',cornerRadius:12} as any}/>
 :<VStack alignment="center" spacing={6} frame={{width:grid.w,height:grid.h}} contentShape="rect" background={{style:VP_TRACK,shape:{type:'rect',cornerRadius:12}} as any}>
 <Image systemName="play.rectangle" foregroundStyle={VP_SECONDARY}/>
-<Text font="caption" foregroundStyle="systemGray">（无封面）</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>（无封面）</Text>
 </VStack>}
 </Button>
       {/* 剧名区固定两行高：单行剧名与同排的多行剧名底边对齐，下一排封面不会被顶歪。 */}
-<Button title={shortName(String(v.vod_name??'未命名'))} buttonStyle="bordered" controlSize="small" frame={{width:grid.w,height:CARD_TITLE_H}} disabled={busy.detail} action={vpGuarded(()=>void task('detail',()=>open(v)))}/>
+<Button title={shortName(String(v.vod_name??'未命名'))} buttonStyle="bordered" controlSize="small" frame={{width:grid.w,height:CARD_TITLE_H}} action={vpGuarded(()=>void taskDetail(()=>open(v)))}/>
       {/* 剧名下面一行元信息：备注（更新至/清晰度等）+「几个源」；来源文件名与集数在详情页。 */}
-{(v.vod_remarks||vn>0)?<Text font="caption2" foregroundStyle="systemGray" frame={{width:grid.w}}>{(v.vod_remarks?String(v.vod_remarks).slice(0,12):'')+(v.vod_remarks&&vn>0?' · ':'')+(vn>0?String(vn)+' 个源':'')}</Text>:null}
+{(v.vod_remarks||vn>0)?<Text font="caption2" foregroundStyle={VP_SECONDARY} frame={{width:grid.w}} multilineTextAlignment="center">{(v.vod_remarks?String(v.vod_remarks).slice(0,12):'')+(v.vod_remarks&&vn>0?' · ':'')+(vn>0?String(vn)+' 个源':'')}</Text>:null}
 </VStack>
 })}
 </HStack>)}
     {/* 只有一页就不显示翻页条：点了没反应的分页比没有更让人困惑。 */}
-{total>1?<HStack spacing={8}>
-<Button title="上一页" buttonStyle="bordered" controlSize="small" disabled={srcBusy||cur<=1} action={()=>{
-jumpTop()
-if(local)setResPage(cur-1)
-else void task('result',()=>loadPage(page-1))
-}}/>
-<Text font="caption" foregroundStyle="systemGray">{'第 '+String(cur)+' / '+String(total)+' 页'}</Text>
-<Button title="下一页" buttonStyle="bordered" controlSize="small" disabled={down} action={()=>{
-jumpTop()
-if(local)setResPage(cur+1)
-else void task('result',()=>loadPage(page+1))
-}}/>
-</HStack>:null}
+{total>1?<VpPager label={'第 '+String(cur)+' / '+String(total)+' 页'} prevDisabled={srcBusy||cur<=1} nextDisabled={down} onPrev={()=>{jumpTop();if(local)setResPage(cur-1);else void task('result',()=>loadPage(page-1))}} onNext={()=>{jumpTop();if(local)setResPage(cur+1);else void task('result',()=>loadPage(page+1))}}/>:null}
 </VStack>:(busy.result?<VpStatus busy text="正在搜索，结果会陆续出现…" color="systemOrange"/>:(resFilter.trim()?<VpEmpty icon="magnifyingglass" title="没有匹配的结果" desc={'结果里没有剧名包含「'+resFilter.trim()+'」的剧，清除筛选看全部。'} actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>{setResFilter('');setResPage(1)}}/>:<VpEmpty icon="film" title="暂无结果" desc="到底部「搜索」搜剧名或点「测试」加载当前源分类与首页资源，结果都会显示在这里。" actionTitle="去搜索" actionIcon="magnifyingglass" action={()=>setHomeTab('home')}/>))}
 </Section>
 })():null
-]
+]:[]
  // 详情元信息：备注/年份/地区/类型/演员，有什么拼什么（源站字段不齐是常态）。
 const detailMeta=detail?[detail.vod_remarks,detail.vod_year,detail.vod_area,detail.vod_type_name||detail.type_name,detail.vod_actor].map((x:any)=>String(x??'').trim()).filter(Boolean).join(' · '):''
-const detailView=[
+const detailView=needDetail?[
   // 播放时隐藏详情（剧名/简介/返回键），但选集仍显示方便切集；播放器里只剩「收起」负责回列表。
   // 选完源（epFocus）后只留一行「返回 + 剧名」：简介有十几行，留着它选集就得往下滑两屏，
   // 返回入口也不能丢（不然想退回列表只能先点展开换源）。
 !playing&&epFocus?<Section>
 <HStack spacing={8}>
 <Button title="← 返回" buttonStyle="bordered" controlSize="small" action={back}/>
-<Text font={17} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{String(detail?.vod_name??'')}</Text>
+<Text font="body" fontWeight="bold" foregroundStyle={VP_PRIMARY}>{String(detail?.vod_name??'')}</Text>
 <Spacer/>
 {followTarget()?<Button title={isFollowing()?'取消收藏':'收藏'} buttonStyle="bordered" controlSize="small" action={toggleFollow}/>:null}
 {variants.length>1?<Button title="换源" buttonStyle="bordered" controlSize="small" disabled={busy.play} action={()=>setEpFocus(false)}/>:null}
@@ -4818,11 +5534,11 @@ const detailView=[
 {followTarget()?<Button title={isFollowing()?'取消收藏':'收藏'} buttonStyle="bordered" action={toggleFollow}/>:null}
 </HStack>
 <HStack>
-{detail&&detail.vod_pic?<Image imageUrl={String(detail.vod_pic)} resizable scaleToFill frame={{width:96,height:132}} clipShape={{type:'rect',cornerRadius:12} as any}/>:null}
-<VStack alignment="leading" spacing={5}>
-<Text font={20} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{String(detail?.vod_name??'')}</Text>
-{detailMeta?<Text font={12} foregroundStyle={VP_SECONDARY}>{detailMeta}</Text>:null}
-{detail&&detail.vod_content?<Text font={13} foregroundStyle={VP_SECONDARY}>{String(detail.vod_content)}</Text>:null}
+{detail&&detail.vod_pic&&vpCoverGate.shouldLoad(String(detail.vod_pic))?<Image imageUrl={coverThumbUrl(String(detail.vod_pic),192)} resizable scaleToFill frame={{width:96,height:132}} clipShape={{type:'rect',cornerRadius:12} as any}/>:null}
+<VStack alignment="leading" spacing={6}>
+<Text font="title3" fontWeight="bold" foregroundStyle={VP_PRIMARY}>{String(detail?.vod_name??'')}</Text>
+{detailMeta?<Text font="caption" foregroundStyle={VP_SECONDARY}>{detailMeta}</Text>:null}
+{detail&&detail.vod_content?<Text font="footnote" foregroundStyle={VP_SECONDARY}>{String(detail.vod_content)}</Text>:null}
 </VStack>
 </HStack>
 </Section>:null,
@@ -4837,7 +5553,7 @@ const curKey=pickPending?'':String(detailSource.file)+'|'+String(detail?.vod_id)
 const list=srcStations()
 const shown=vsOpen?list:list.slice(0,8)
 return <Section title={(pickPending?'选择源站（':'换源（')+String(list.length)+(pickPending?' 个）':' 个源站）')}>
-<Text font="caption" foregroundStyle="systemGray">{pickPending
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{pickPending
 ?'点一个源站，才去它那里取详情和选集（★ 是置顶源，排最前；其余按上次搜索的连通速度排序）。等着的那个迟迟不回，直接点下一个就行，不用等它超时。'
 :'当前：'+String(detailSource.name??'')+'（★ 是置顶源，排最前；其余按上次搜索的连通速度排序）。'}</Text>
 {pickPending&&notice?<VpStatus icon={vpNoticeTone(notice)==='systemGreen'?'checkmark.circle.fill':'info.circle.fill'} text={notice} color={vpNoticeTone(notice)} onClose={()=>setNotice('')}/>:null}
@@ -4849,8 +5565,8 @@ const cur=keyOf(x.v)===curKey
 const dead=capsView[x.v.file]?.searchable===false&&capsView[x.v.file]?.why!=='detail'
 const msTxt=x.ms<1e9?((x.ms/1000).toFixed(1)+'s'):''
 return <HStack key={keyOf(x.v)} spacing={4}>
-<Button title={(cur?'✓ ':'')+x.nm+(dead?' ✕':'')} buttonStyle={cur?'borderedProminent':'bordered'} controlSize="small" frame={{width:146}} disabled={busy.play} action={vpGuarded(()=>{if(cur)return;void taskDetail(()=>openVariant(x.v))})}/>
-{msTxt?<Text font="caption2" foregroundStyle="systemGray" frame={{width:34}}>{msTxt}</Text>:null}
+<Button title={(cur?'✓ ':'')+x.nm+(dead?' ✕':'')} accessibilityLabel={x.nm+(dead?'，不可搜索':'')} accessibilityAddTraits={cur?'isSelected':undefined} buttonStyle={cur?'borderedProminent':'bordered'} controlSize="small" frame={{width:146}} disabled={busy.play} action={vpGuarded(()=>{if(cur)return;void taskDetail(()=>openVariant(x.v))})}/>
+{msTxt?<Text font="caption2" foregroundStyle={VP_SECONDARY} frame={{width:34}}>{msTxt}</Text>:null}
 </HStack>
 })}
 </HStack>)}
@@ -4865,40 +5581,36 @@ pickPending?null:<Section title={'选集'+(playEp?' · 当前播放：'+playEp:'
 {!detailErr&&!episodes.length?(busy.detail||detailWait?<VpStatus busy text="正在加载选集…"/>:<VpEmpty icon="list.bullet.rectangle" title="该源没有返回选集" desc="这个源站没给出可播放的集数。换一个来源的同一部剧，或到设置「通用」页看诊断日志。"/>):null}
    {/* 线路选择：只有 1 条时不占一整行按钮，改一行说明；多条时 3 列定宽，选中态高亮。 */}
 {flags.length>1?<VStack alignment="leading" spacing={6}>
-<Text font="caption" foregroundStyle="systemGray">播放线路（直链的排在前面，点选切换）</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>播放线路（直链的排在前面，点选切换）</Text>
 {chunk(flags,3).map((row,ri)=><HStack key={'line'+String(ri)} spacing={8}>
-{row.map(f=><Button key={f} title={(f===line?'✓ ':'')+lineLabel(f,flags.indexOf(f))+(flagStat[f]?.r===1?' 直链':'')} buttonStyle={f===line?'borderedProminent':'bordered'} controlSize="small" frame={{width:104}} disabled={busy.play} action={vpGuarded(()=>switchLine(f))}/>)}
+{row.map(f=><Button key={f} title={(f===line?'✓ ':'')+lineLabel(f,flags.indexOf(f))+(flagStat[f]?.r===1?' 直链':'')} accessibilityLabel={lineLabel(f,flags.indexOf(f))+(flagStat[f]?.r===1?'，直链':'')} accessibilityAddTraits={f===line?'isSelected':undefined} buttonStyle={f===line?'borderedProminent':'bordered'} controlSize="small" frame={{width:104}} disabled={busy.play} action={vpGuarded(()=>switchLine(f))}/>)}
 </HStack>)}
     {/* 当前线路成色：直链比例低说明这条线路得靠源站现场解析，最容易「点开没反应」。 */}
-{curStat.total>0?<Text font="caption2" foregroundStyle={curStat.r>=1?'systemGreen':'systemGray'}>
+{curStat.total>0?<Text font="caption2" foregroundStyle={curStat.r>=1?'systemGreen':VP_SECONDARY}>
 {'当前线路 '+String(curStat.ok)+'/'+String(curStat.total)+' 集本身是视频直链'+(curStat.r>=1?'，播放最稳':'，其余要靠源站现场解析，播不出来就换带「直链」的线路')}
 </Text>:null}
     {/* 线路标识被压成「线路N」时，原始值在这里回显，方便对照诊断。 */}
-{lineLabel(line,Math.max(0,flags.indexOf(line)))!==line?<Text font="caption2" foregroundStyle="systemGray">{'当前线路标识：'+String(line).slice(0,60)}</Text>:null}
-</VStack>:(flags.length?<Text font="caption" foregroundStyle="systemGray">{'播放线路：'+lineLabel(flags[0],0)}</Text>:null)}
+{lineLabel(line,Math.max(0,flags.indexOf(line)))!==line?<Text font="caption2" foregroundStyle={VP_SECONDARY}>{'当前线路标识：'+String(line).slice(0,60)}</Text>:null}
+</VStack>:(flags.length?<Text font="caption" foregroundStyle={VP_SECONDARY}>{'播放线路：'+lineLabel(flags[0],0)}</Text>:null)}
    {/* 没有播放地址的集：点了必然报错，明说一句，别让人以为按钮坏了。 */}
 {epNoUrl>0?<VpStatus icon="exclamationmark.circle" text={'另有 '+String(epNoUrl)+' 集源站没给播放地址，无法播放，已略过。'} color="systemOrange"/>:null}
 {shown.length>epG.page?<VpSearch title="筛选集数（如 145 / 番外）" value={epFilter} onChanged={(v:string)=>{setEpFilter(v);setEpPage(1)}} onClear={()=>{setEpFilter('');setEpPage(1)}}/>:null}
-{epFilter.trim()&&shown.length?<Text font={12} foregroundStyle={VP_SECONDARY}>{'筛选后 '+String(epShownPairs.length)+' / '+String(shown.length)+' 集'}</Text>:null}
+{epFilter.trim()&&shown.length?<Text font="caption" foregroundStyle={VP_SECONDARY}>{'筛选后 '+String(epShownPairs.length)+' / '+String(shown.length)+' 集'}</Text>:null}
 {usable.length&&epShownPairs.length?<VStack alignment="leading" spacing={8}>
 {chunk(shownLimited,epG.cols).map((row,ri)=><HStack key={'ep'+String(ri)} spacing={8}>
-{row.map((x,ci)=>{const e=x.e;const cur=markEp(e);return <Button key={e.flag+'-'+String(ri*epG.cols+ci)} buttonStyle="borderless" disabled={busy.play} action={vpGuarded(()=>{
+{row.map((x,ci)=>{const e=x.e;const cur=markEp(e);return <Button key={e.flag+'-'+String(ri*epG.cols+ci)} buttonStyle="borderless" accessibilityLabel={x.label} accessibilityAddTraits={cur?'isSelected':undefined} disabled={busy.play} action={vpGuarded(()=>{
       // 传整条可用列表：播放时才能在几条线路之间对照同一集。
 void task('play',()=>play(detailSource,usable,usable.indexOf(e),String(detail?.vod_name??''),0,String(detail?.vod_id??'')))
       // 不重建列表跳顶部：播放器表面拆重挂疑似崩溃，播放器在顶部 section。
-})}><HStack alignment="center" spacing={2} frame={{width:epG.w,height:40}} contentShape="rect" background={{style:cur?VP_ACCENT:VP_TRACK,shape:{type:'rect',cornerRadius:12}} as any}><Spacer/>{cur?<Text font={11} foregroundStyle="#FFFFFF">▶</Text>:null}<Text font={13} fontWeight={cur?'bold':'regular'} foregroundStyle={cur?'#FFFFFF':VP_PRIMARY} lineLimit={1}>{x.label}</Text><Spacer/></HStack></Button>})}
+})}><HStack alignment="center" spacing={2} frame={{width:epG.w,height:44}} contentShape="rect" background={{style:cur?VP_ACCENT:VP_TRACK,shape:{type:'rect',cornerRadius:12}} as any}><Spacer/>{cur?<Text font="caption2" foregroundStyle="#FFFFFF" accessibilityHidden={true}>▶</Text>:null}<Text font="footnote" fontWeight={cur?'bold':'regular'} foregroundStyle={cur?'#FFFFFF':VP_PRIMARY} lineLimit={1}>{x.label}</Text><Spacer/></HStack></Button>})}
      {/* 末行补位：最后一行少几集时不让剩下的按钮被拉宽，整列保持对齐。 */}
-{Array.from({length:epG.cols-row.length}).map((_,k)=><Text key={'pad'+String(ri)+'_'+String(k)} font="caption" frame={{width:epG.w,height:40}}>{' '}</Text>)}
+{Array.from({length:epG.cols-row.length}).map((_,k)=><Text key={'pad'+String(ri)+'_'+String(k)} font="caption" frame={{width:epG.w,height:44}}>{' '}</Text>)}
 </HStack>)}
     {/* 翻页：每页集数按设备（手机 48 / iPad 96），页码夹在中间，只渲染一页按钮。 */}
-{epPageCount>1?<HStack spacing={8}>
-<Button title="上一页" buttonStyle="bordered" controlSize="small" disabled={busy.play||epPageSafe<=1} action={()=>setEpPage(epPageSafe-1)}/>
-<Text font="caption" foregroundStyle="systemGray">{'第 '+String(epPageSafe)+' / '+String(epPageCount)+' 页 · 共 '+String(epShownPairs.length)+' 集'}</Text>
-<Button title="下一页" buttonStyle="bordered" controlSize="small" disabled={busy.play||epPageSafe>=epPageCount} action={()=>setEpPage(epPageSafe+1)}/>
-</HStack>:null}
+{epPageCount>1?<VpPager label={'第 '+String(epPageSafe)+' / '+String(epPageCount)+' 页 · 共 '+String(epShownPairs.length)+' 集'} prevDisabled={busy.play||epPageSafe<=1} nextDisabled={busy.play||epPageSafe>=epPageCount} onPrev={()=>setEpPage(epPageSafe-1)} onNext={()=>setEpPage(epPageSafe+1)}/>:null}
 </VStack>:(usable.length&&epFilter.trim()?<VpEmpty icon="magnifyingglass" title="没有匹配的集数" desc={'这一线路没有集名包含「'+epFilter.trim()+'」的集，清除筛选看全部 '+String(shown.length)+' 集。'} actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>{setEpFilter('');setEpPage(1)}}/>:null)}
 </Section>
-]
+]:[]
  // 导入源文件：选文件 → 解析（.json 订阅可能展开成几十个源）→ 自动比对去重 → 落盘。
  // 和「导入链接」共用同一个「导入」按钮（点开先选方式）。
 const importPickedFiles=async()=>{
@@ -4994,13 +5706,13 @@ if(!ok){setNotice('链接格式不对：填 http 开头的订阅/源链接，可
 setLinkOpen(false);setImportUrl('')
 void task('lib',async()=>{await keeperStart();try{await importFromLinks(parts)}finally{await keeperStop()}})
 }
- // —— 分享源库（只走文件分享）——
+ // —— 导出视频备份 ——
  // 以源库清单（_index.json 登记的文件）为准打包，与源库显示同口径：
  // 同名源重新导入时旧文件留作孤儿在存档目录里，扫目录打包会把孤儿也算进去，
- // 分享数就比源库多（库里与分享计数不一致）。未登记的孤儿文件不打包、日志注明跳过数；
+ // 备份数就比源库多（库里与备份计数不一致）。未登记的孤儿文件不打包、日志注明跳过数；
  // 清单读不到才回退目录扫描并明说。
  // 导出文件落 App 根目录 Documents/VPlayer/share/（不在 iCloud，源库文件本身不动），
- // 再用系统分享面板把文件发出去；对方用「导入源文件」选它即可导入全部源。
+ // 再用系统分享面板把备份文件发出去；用「导入源文件」选它即可还原全部源。
 const vaultSourceFiles=async():Promise<string[]>=>{
 const gone=new Set<string>(thaw(Storage.get<string[]>('srcDeleted')??[]))
 try{
@@ -5009,10 +5721,10 @@ return (Array.isArray(raw)?raw:[]).map((n:any)=>String(typeof n==='string'?n:(n&
 .filter(n=>/\.(py|js|json)$/i.test(n)&&n!==INDEX_FILE&&n!==bi.file&&!gone.has(n)).sort()
 }catch(e){return []}
 }
- // 预打包：确认弹窗的计数与实际分享的是同一份 bundle（同名已按源名合并，
- // 计数与源库显示、对方导入结果一致）。
-// owner：进度归属——分享源库走 lib（视频页），一键备份走 version（版本页），同一打包逻辑不串显。
-const collectShareBundle=async(owner='lib')=>{
+ // 预打包：确认弹窗的计数与实际导出的是同一份 bundle（同名已按源名合并，
+ // 计数与源库显示、导入结果一致）。
+// owner：进度归属——导出视频备份走 lib（视频页），一键备份走 version（版本页），同一打包逻辑不串显。
+const collectVideoBackup=async(owner='lib')=>{
 const dirFiles=await vaultSourceFiles()
   // 清单读得到（哪怕是空数组）就以清单为准；读不到/解析失败才回退目录扫描。
 let indexEntries:any[]|null=null
@@ -5020,7 +5732,7 @@ try{
 const arr=JSON.parse(await FileManager.readAsString(Path.join(srcDirNow(),INDEX_FILE)))
 if(Array.isArray(arr))indexEntries=arr
 }catch(e){indexEntries=null}
-const plan=planShareFiles(indexEntries,dirFiles,bi.file)
+const plan=planVideoBackupFiles(indexEntries,dirFiles,bi.file)
 const entries=plan.entries
 const nameOf=new Map(sources.map(x=>[x.file,x.name]))
 const items:any[]=[]
@@ -5028,33 +5740,33 @@ let missing=0
 for(let i=0;i<entries.length;i++){
 const file=entries[i].file
 const body=await FileManager.readAsString(Path.join(srcDirNow(),file)).catch(()=>'')
-if(body&&body.trim())items.push({name:entries[i].name||nameOf.get(file)||file.replace(/\.(py|js|json)$/i,''),ext:(file.match(/\.(py|js|json)$/i)?.[1]??'json'),body})
+if(body&&body.trim())items.push({name:entries[i].name||nameOf.get(file)||file.replace(/\.(py|js|json)$/i,''),file,ext:(file.match(/\.(py|js|json)$/i)?.[1]??'json'),body})
 else missing++
 if(i%24===0){showTaskProgress(owner,Math.round((i/Math.max(1,entries.length))*100));showTaskProgress(owner,undefined,'打包源库 '+String(i)+'/'+String(entries.length))}
 }
-return {files:entries.map(e=>e.file),items,missing,orphans:plan.orphans.length,fromIndex:plan.fromIndex,bundle:buildShareBundle(items,new Date().toISOString())}
+return {files:entries.map(e=>e.file),items,missing,orphans:plan.orphans.length,fromIndex:plan.fromIndex,bundle:buildVideoBackup(items,new Date().toISOString())}
 }
-const askShareLibrary=async()=>{
+const askVideoBackup=async()=>{
 showTaskProgress('lib',0);showTaskProgress('lib',undefined,'打包源库…')
-const pending=await collectShareBundle()
+const pending=await collectVideoBackup()
 clearTaskProgress('lib')
-if(!pending.bundle.count){setNotice('源库里还没有导入的源，先导入再分享');return}
-sharePendingRef.current=pending
-setShareCount(pending.bundle.count);setShareConfirm(true)
+if(!pending.bundle.count){setNotice('源库里还没有导入的源，先导入再备份');return}
+videoBackupPendingRef.current=pending
+setVideoBackupCount(pending.bundle.count);setVideoBackupConfirm(true)
 }
-const shareLibrary=async()=>{
-const pending=sharePendingRef.current||await collectShareBundle()
-sharePendingRef.current=null
+const exportVideoBackup=async()=>{
+const pending=videoBackupPendingRef.current||await collectVideoBackup()
+videoBackupPendingRef.current=null
 const {files,items,missing,orphans,fromIndex,bundle}=pending
-if(!bundle.count){setNotice('源库里还没有导入的源，先导入再分享');return}
+if(!bundle.count){setNotice('源库里还没有导入的源，先导入再备份');return}
 const text=JSON.stringify(bundle)
 const docs=String((FileManager as any).documentsDirectory??'')
 const dir=docs?Path.join(docs,'VPlayer','share'):''
-const file=dir?Path.join(dir,'vplayer-sources.json'):''
+const file=dir?Path.join(dir,'vplayer-backup-video.json'):''
 if(dir){await FileManager.createDirectory(dir,true);await FileManager.writeAsString(file,text)}
   // 对账：清单源数 vs 打包源数，与源库显示一致；目录里未登记的孤儿文件
   // （同名重导入留下的旧文件）不打包，跳过数单独注明。
-pushDiag('分享源库：'+(fromIndex?'源库清单 '+String(files.length)+' 个源':'清单读不到，回退目录扫描 '+String(files.length)+' 个源文件')
+pushDiag('视频备份：'+(fromIndex?'源库清单 '+String(files.length)+' 个源':'清单读不到，回退目录扫描 '+String(files.length)+' 个源文件')
 +'，打包 '+String(bundle.count)+' 个源'
 +(bundle.merged?'（同名合并 '+String(bundle.merged)+' 份）':'')
 +(orphans?'，跳过 '+String(orphans)+' 个未登记的孤儿文件':'')
@@ -5062,10 +5774,10 @@ pushDiag('分享源库：'+(fromIndex?'源库清单 '+String(files.length)+' 个
 showTaskProgress('lib',100)
 const SS=(globalThis as any).ShareSheet??(ScriptingNS as any).ShareSheet
 let shared=false
-if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('分享源库：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
+if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('视频备份：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
 const warn=missing?'注意：'+String(missing)+' 个源文件读不到/为空未打包。':''
-setNotice(warn+(shared?'已分享导出文件（共 '+String(bundle.count)+' 个源），对方在源库「导入源文件」选它即可导入全部源'
-:'导出文件已生成（共 '+String(bundle.count)+' 个源，文件 App → Scripting → Documents → VPlayer → share → vplayer-sources.json），发给对方后在源库「导入源文件」选它即可'))
+setNotice(warn+(shared?'已导出视频备份（共 '+String(bundle.count)+' 个源），在源库「导入源文件」选它即可还原全部源'
+:'视频备份已生成（共 '+String(bundle.count)+' 个源，文件 App → Scripting → Documents → VPlayer → share → vplayer-backup-video.json），在源库「导入源文件」选它即可还原'))
 clearTaskProgressLater('lib')
 }
  // 源链接抽屉：点链接用系统浏览器打开源站；打不开就把链接复制到剪贴板并说明。
@@ -5146,7 +5858,7 @@ const toggleSiteFav=(site:string,name:string)=>{
 if(siteFavs.some(f=>f.site===site)){removeSiteFav(site);setNotice('已取消收藏：'+name)}
 else{saveSiteFavs([...siteFavs,{site,name}]);setNotice('已收藏：'+name)}
 }
- // 导入源链接清单（分类导入）：收藏的与当前收藏对比，存在跳过、不存在加入收藏；
+ // 导入源链接备份（分类导入）：收藏的与当前收藏对比，存在跳过、不存在加入收藏；
  // 脚本源站的与当前列表（解析出的 + 已导入的）对比，存在跳过、不存在导入到列表最上方，
  // 左侧感叹号提醒「这个源站没有对应的视频源在源库中」。
 const saveSiteImported=(list:Array<{site:string,name:string}>)=>{setSiteImported(list);try{Storage.set('vpSiteImported',list)}catch(e){}}
@@ -5155,7 +5867,7 @@ const paths=await DocumentPicker.pickFiles({allowsMultipleSelection:false})
 const file=(paths||[])[0]
 if(!file){setNotice('没有选中清单文件');return}
 let text=''
-try{text=String((await FileManager.readAsString(file))??'')}catch(e){setNotice('清单文件读不到');return}
+try{text=String((await FileManager.readAsString(file))??'')}catch(e){setNotice('源链接备份文件读不到');return}
 const favIn:Array<{site:string,name:string}>=[]
 const siteIn:Array<{site:string,name:string}>=[]
 let section=''
@@ -5178,16 +5890,16 @@ if(!bucket.some(f=>f.site===site))bucket.push(entry)
   // 手写清单（无分类标题、无 ★）整份进收藏
 const favList=categorized?favIn:[...favIn,...siteIn]
 const siteList=categorized?siteIn:[]
-if(!favList.length&&!siteList.length){setNotice('清单里没认出站点链接');return}
+if(!favList.length&&!siteList.length){setNotice('源链接备份里没认出站点链接');return}
 const freshFavs=favList.filter(f=>!siteFavs.some(x=>x.site===f.site))
 if(freshFavs.length){const merged=[...siteFavs,...freshFavs];saveSiteFavs(merged);void fillFavTitles(merged)}
 const known=new Set([...siteGroups.groups.map(g=>g.site),...siteImported.map(x=>x.site)])
 const freshSites=siteList.filter(f=>!known.has(f.site))
 if(freshSites.length)saveSiteImported([...freshSites,...siteImported])
-setNotice('导入清单：收藏新增 '+String(freshFavs.length)+' 条，源站新增 '+String(freshSites.length)+' 条（已存在的跳过）')
-pushDiag('导入源链接清单：收藏新增 '+String(freshFavs.length)+'，源站新增 '+String(freshSites.length))
+setNotice('导入源链接备份：收藏新增 '+String(freshFavs.length)+' 条，源站新增 '+String(freshSites.length)+' 条（已存在的跳过）')
+pushDiag('导入源链接备份：收藏新增 '+String(freshFavs.length)+'，源站新增 '+String(freshSites.length))
 }
- // 导出源链接清单：每行「源名\t源站链接」，落 share 目录后走系统分享面板。
+ // 导出源链接备份：每行「源名\t源站链接」，落 share 目录后走系统分享面板。
 const exportSiteList=async()=>{
 const rows=sources.filter(x=>x.file!==bi.file)
 if(!rows.length&&!siteFavs.length){setNotice('源库里还没有导入的源');return}
@@ -5198,18 +5910,18 @@ const lines=['# 我的收藏',...siteFavs.map(f=>'★ '+f.name+'\t'+f.site),
 ...siteGroups.unparsed.map(n=>n+'\t未解析')]
 const docs=String((FileManager as any).documentsDirectory??'')
 const dir=docs?Path.join(docs,'VPlayer','share'):''
-const file=dir?Path.join(dir,'vplayer-source-links.txt'):''
+const file=dir?Path.join(dir,'vplayer-backup-source-links.txt'):''
 if(dir){await FileManager.createDirectory(dir,true);await FileManager.writeAsString(file,lines.join('\n')+'\n')}
 const SS=(globalThis as any).ShareSheet??(ScriptingNS as any).ShareSheet
 let shared=false
-if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('导出源链接：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
-pushDiag('导出源链接清单：收藏 '+String(siteFavs.length)+' 条 + 解析去重 '+String(siteGroups.groups.length)+' 条，文件 '+(file||'未落盘'))
-setNotice(shared?'已导出源链接清单（收藏 '+String(siteFavs.length)+' + 解析 '+String(siteGroups.groups.length)+' 条）':'清单已生成（文件 App → Scripting → Documents → VPlayer → share → vplayer-source-links.txt）')
+if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('导出源链接备份：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
+pushDiag('导出源链接备份：收藏 '+String(siteFavs.length)+' 条 + 解析去重 '+String(siteGroups.groups.length)+' 条，文件 '+(file||'未落盘'))
+setNotice(shared?'已导出源链接备份（收藏 '+String(siteFavs.length)+' + 解析 '+String(siteGroups.groups.length)+' 条）':'源链接备份已生成（文件 App → Scripting → Documents → VPlayer → share → vplayer-backup-source-links.txt）')
 }
 const backupAll=async()=>{
  // 备份进度归 version（版本页）；此前打包进度没清尾，条会留在版本页不消失。
 showTaskProgress('version',0);showTaskProgress('version',undefined,'打包源库…')
-const pending=await collectShareBundle('version')
+const pending=await collectVideoBackup('version')
 let livePlaylistsBak=livePlaylistsRef.current,liveFavsBak=liveFavsRef.current
 if(!livePlaylistsBak.length){try{const f=Path.join(liveDirNow(),'playlists.json');const d=JSON.parse(String((await FileManager.readAsString(f))??'{}'));if(Array.isArray(d?.playlists))livePlaylistsBak=d.playlists;if(Array.isArray(d?.favorites))liveFavsBak=d.favorites}catch(e){}}
 const backup=buildBackup({sources:pending.items,siteFavs,siteImported,livePlaylists:livePlaylistsBak,liveFavs:liveFavsBak,pikpakFavs:sanitizePikPakFavList(thaw(Storage.get('vpPikpakFavs')??[])),musicSources:await exportMusicSources(),follow:followRef.current,watchHistory:loadHistory(),searchHistory:searchHist,pinnedSources:pins,deletedSources:thaw(Storage.get('srcDeleted')??[]),demoGone:demoGone(),searchScope,http:{ua,referer},musicData:{
@@ -5223,8 +5935,26 @@ const SS=(globalThis as any).ShareSheet??(ScriptingNS as any).ShareSheet
 let shared=false
 if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag('一键备份：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
 pushDiag('一键备份：源 '+String(c.sources)+'、源链接收藏 '+String(c.siteFavs)+'、源站清单 '+String(c.siteImported)+'、直播 '+String(c.live)+' 份/'+String(c.liveChannels)+' 频道、网盘收藏 '+String(c.pikpakFavs)+'、音乐源 '+String(c.musicSources)+'、追剧 '+String(c.follow)+'、观看历史 '+String(c.watchHistory)+'、音乐收藏 '+String(c.musicFavs)+'、音乐歌单 '+String(c.musicPlaylists)+'，文件 '+(file||'未落盘'))
-setNotice(shared?'备份文件已分享（源 '+String(c.sources)+'、直播 '+String(c.live)+' 份、网盘收藏 '+String(c.pikpakFavs)+'、音乐源 '+String(c.musicSources)+'）':'备份已生成（文件 App → Scripting → Documents → VPlayer → share → vplayer-backup.json）')
+setNotice(shared?'一键备份已导出（源 '+String(c.sources)+'、直播 '+String(c.live)+' 份、网盘收藏 '+String(c.pikpakFavs)+'、音乐源 '+String(c.musicSources)+'）':'备份已生成（文件 App → Scripting → Documents → VPlayer → share → vplayer-backup.json）')
 showTaskProgress('version',100);showTaskProgress('version',undefined,'备份完成');clearTaskProgressLater('version')
+}
+const exportModuleBackup=async(scope:string)=>{
+const label:any={music:'音乐',live:'直播',pikpak:'网盘',settings:'设置'}
+let livePlaylistsBak=livePlaylistsRef.current,liveFavsBak=liveFavsRef.current
+if(scope==='live'&&!livePlaylistsBak.length){try{const f=Path.join(liveDirNow(),'playlists.json');const d=JSON.parse(String((await FileManager.readAsString(f))??'{}'));if(Array.isArray(d?.playlists))livePlaylistsBak=d.playlists;if(Array.isArray(d?.favorites))liveFavsBak=d.favorites}catch(e){}}
+const full=buildBackup({sources:[],siteFavs:[],siteImported:[],
+livePlaylists:livePlaylistsBak,liveFavs:liveFavsBak,pikpakFavs:sanitizePikPakFavList(thaw(Storage.get('vpPikpakFavs')??[])),musicSources:scope==='music'?await exportMusicSources():[],follow:[],watchHistory:[],searchHistory:[],pinnedSources:[],deletedSources:[],demoGone:demoGone(),searchScope,http:{ua,referer},musicData:{favorites:thaw(Storage.get('vpMusic_favorites')??[]),history:thaw(Storage.get('vpMusic_history')??[]),playlists:thaw(Storage.get('vpMusic_playlists')??[]),searchHistory:thaw(Storage.get('vpMusic_search_history')??[]),quality:String(Storage.get('vpMusic_quality')??'320k'),playMode:String(Storage.get('vpMusic_play_mode')??'sequence')}},new Date().toISOString(),VER)
+const backup=buildModuleBackup(full,scope)
+const docs=String((FileManager as any).documentsDirectory??'')
+const dir=docs?Path.join(docs,'VPlayer','share'):''
+const fname='vplayer-backup-'+scope+'.json'
+const file=dir?Path.join(dir,fname):''
+if(dir){await FileManager.createDirectory(dir,true);await FileManager.writeAsString(file,JSON.stringify(backup))}
+const SS=(globalThis as any).ShareSheet??(ScriptingNS as any).ShareSheet
+let shared=false
+if(SS&&file){try{shared=await SS.present([file])}catch(e){pushDiag(label[scope]+'备份：系统分享面板失败（'+String(e).slice(0,80)+'）')}}
+pushDiag(label[scope]+'单独备份已导出：'+fname+'（与一键备份同格式，在设置「版本」页一键还原）')
+setNotice(shared?label[scope]+'备份已导出，在设置「版本」页一键还原即可':label[scope]+'备份已生成（文件 App → Scripting → Documents → VPlayer → share → '+fname+'），在设置「版本」页一键还原')
 }
 const pickRestore=async()=>{
 const paths=await DocumentPicker.pickFiles({allowsMultipleSelection:false})
@@ -5232,38 +5962,61 @@ const file=(paths||[])[0]
 if(!file)return
 let parsed:any=null
 try{parsed=JSON.parse(String((await FileManager.readAsString(file))??''))}catch(e){setNotice('备份文件读不到或不是 JSON');return}
+const plan=planRestore(parsed,'merge');if(!plan.backup){setNotice('备份校验未通过：'+String((plan.errors&&plan.errors[0]&&plan.errors[0].reason)||'结构错误'));return}
 const backup=parseBackup(parsed)
-if(!backup){setNotice('不是 VPlayer 备份文件（vplayer-backup.json）');return}
+if(!backup){setNotice(Number(parsed&&parsed.vplayerBackup)>BACKUP_VERSION?'备份来自更新版本的 VPlayer，请先升级脚本再还原':'不是 VPlayer 备份文件（vplayer-backup.json）');return}
 const c=backupCounts(backup)
-restorePendingRef.current=backup
-setRestoreInfo('源 '+String(c.sources)+' 个、源链接收藏 '+String(c.siteFavs)+' 条、直播 '+String(c.live)+' 份/'+String(c.liveChannels)+' 频道、网盘收藏 '+String(c.pikpakFavs)+' 条、音乐源 '+String(c.musicSources)+' 个、追剧 '+String(c.follow)+' 部、观看历史 '+String(c.watchHistory)+' 条、音乐收藏 '+String(c.musicFavs)+' 首、音乐歌单 '+String(c.musicPlaylists)+' 份'+(backup.exportedAt?'（备份于 '+backup.exportedAt.slice(0,10)+'）':''))
+// 缺字段以覆盖计划为准（不只旧版标记）：当前版本备份若缺字段，
+// 覆盖同样会清空对应现有数据，确认前必须让用户看见；坏/孤儿
+// 条目警告计数一并明说，不静默跳过。
+const overPlan=planRestore(parsed,'overwrite')
+const missing=[...new Set(overPlan.steps.flatMap((st:any)=>st.missingFields||[]))]
+const fieldLabel:any={sources:'视频源',siteFavs:'源链接收藏',siteImported:'源站清单',livePlaylists:'直播源',liveFavs:'直播收藏',
+pikpakFavs:'网盘收藏',musicSources:'音乐源',follow:'追剧',watchHistory:'观看历史',searchHistory:'搜索历史',
+pinnedSources:'置顶',deletedSources:'删除标记',demoGone:'示例源标记',searchScope:'搜索范围',http:'请求头偏好',musicData:'音乐数据'}
+restorePendingRef.current={backup,fields:Object.keys(parsed)}
+const missingText=missing.length?'。备份缺'+missing.map((f:string)=>fieldLabel[f]||f).join('、')+
+'字段：覆盖还原会清空对应现有数据（合并还原不影响），建议合并还原，或先一键备份当前数据':''
+const warnText=plan.warnings.length?'。另有 '+String(plan.warnings.length)+' 条坏/孤儿条目，还原时会跳过或原样保留':''
+setRestoreInfo('源 '+String(c.sources)+' 个、源链接收藏 '+String(c.siteFavs)+' 条、直播 '+String(c.live)+' 份/'+String(c.liveChannels)+' 频道、网盘收藏 '+String(c.pikpakFavs)+' 条（含分享提取码）、音乐源 '+String(c.musicSources)+' 个、追剧 '+String(c.follow)+' 部、观看历史 '+String(c.watchHistory)+' 条、音乐收藏 '+String(c.musicFavs)+' 首、音乐歌单 '+String(c.musicPlaylists)+' 份'+(backup.exportedAt?'（备份于 '+backup.exportedAt.slice(0,10)+'）':'')+(backup.vplayerBackup<BACKUP_VERSION?'。这是旧版备份':'')+missingText+warnText)
 setRestoreConfirm(true)
 }
 const applyRestore=async(mode:string)=>{
-const backup=restorePendingRef.current;restorePendingRef.current=null
+const pending=restorePendingRef.current;restorePendingRef.current=null
+const backup=pending&&pending.backup?pending.backup:pending
 if(!backup)return
 const over=mode==='overwrite'
+// 原始备份字段集：parseBackup 会给缺字段填默认值，合并还原据此
+// 区分「备份里没有」与「备份里是空/默认」——前者不许重置现有偏好。
+const hasField=(f:string)=>!pending||!Array.isArray(pending.fields)||pending.fields.includes(f)
  // 一键还原分阶段进度（版本页进度条）：阶段权重固定，源/音乐源段内按计数推进；
  // 每阶段先让一帧给界面重绘，同步合并段不至于进度条跳过不显示。
 const counts=backupCounts(backup)
+const snapKeys=['sources','vpSiteFavs','vpSiteImported','vpFollow','pinnedSrc','vpPikpakFavs','history','vpSearchHistory','srcDeleted','demoGone','vpScope','http','vpMusic_favorites','vpMusic_history','vpMusic_playlists','vpMusic_search_history','vpMusic_quality','vpMusic_play_mode']
+const snap:any={};for(const k of snapKeys)snap[k]=thaw(Storage.get(k)??null)
+const snapLive={list:livePlaylistsRef.current,favs:liveFavsRef.current}
 const stage=async(pct:number,label:string)=>{showTaskProgress('version',pct);showTaskProgress('version',undefined,label);await new Promise(r=>setTimeout(r,0))}
 try{
 await stage(2,'还原准备：源 '+String(counts.sources)+'、直播 '+String(counts.live)+' 份、音乐源 '+String(counts.musicSources)+'…')
-if(over){
+if(over&&hasField('sources')){
 const users=thaw(Storage.get<Source[]>('sources')??[]).filter((x:any)=>x&&x.file&&x.file!==bi.file)
 await deleteSourceFiles(users.map((x:any)=>x.file))
 Storage.set('sources',[]);setSources([bi]);await writeIndex()
 }
 await stage(5,'还原视频源 0/'+String(counts.sources)+'…')
 const st=await saveSources(backup.sources,(d,t)=>{showTaskProgress('version',5+Math.round((d/Math.max(1,t))*40));showTaskProgress('version',undefined,'还原视频源 '+String(d)+'/'+String(t)+'…')})
+ // 源落盘后文件名可能已变（跨设备/同名更新）：追剧/历史/置顶/删除
+ // 标记按源名/指纹重映射到本机文件，对不上的保留原值不乱指。
+const refs=remapBackupSourceRefs(backup,thaw(Storage.get('sources')??[]))
+if(refs.remapped||refs.unmapped)pushDiag('一键还原：源文件引用重映射 '+String(refs.remapped)+' 条，未对上 '+String(refs.unmapped)+' 条')
 await stage(48,'还原源链接收藏 '+String(counts.siteFavs)+' 条、源站清单 '+String(counts.siteImported)+' 条…')
-const favM=over?{list:backup.siteFavs,added:backup.siteFavs.length}:mergeSiteList(siteFavs,backup.siteFavs)
+const favM=(over&&hasField('siteFavs'))?{list:backup.siteFavs,added:backup.siteFavs.length}:mergeSiteList(siteFavs,backup.siteFavs)
 saveSiteFavs(favM.list)
-const impM=over?{list:backup.siteImported,added:backup.siteImported.length}:mergeSiteList(siteImported,backup.siteImported)
+const impM=(over&&hasField('siteImported'))?{list:backup.siteImported,added:backup.siteImported.length}:mergeSiteList(siteImported,backup.siteImported)
 saveSiteImported(impM.list)
 await stage(56,'还原直播 '+String(counts.live)+' 份/'+String(counts.liveChannels)+' 频道…')
-const liveM=over?{list:backup.livePlaylists.map((p:any,i:number)=>({id:'live'+String(Date.now())+String(i),name:p.name,source:p.source,epgUrl:p.epgUrl||'',updatedAt:Date.now(),channels:p.channels})),added:backup.livePlaylists.length,updated:0}:mergeLivePlaylists(livePlaylistsRef.current,backup.livePlaylists,Date.now())
-const liveFavsNext=over?backup.liveFavs:[...new Set([...liveFavsRef.current,...backup.liveFavs])]
+const liveM=(over&&hasField('livePlaylists'))?{list:backup.livePlaylists.map((p:any,i:number)=>({id:'live'+String(Date.now())+String(i),name:p.name,source:p.source,epgUrl:p.epgUrl||'',updatedAt:Date.now(),channels:p.channels})),added:backup.livePlaylists.length,updated:0}:mergeLivePlaylists(livePlaylistsRef.current,backup.livePlaylists,Date.now())
+const liveFavsNext=(over&&hasField('liveFavs'))?backup.liveFavs:mergeLiveFavs(liveFavsRef.current,backup.liveFavs,liveM.list).list
 livePlaylistsRef.current=liveM.list;liveFavsRef.current=liveFavsNext
 setLivePlaylists(liveM.list);setLiveFavs(liveFavsNext)
 if(liveM.list.length)setLiveSelId(String(liveM.list[0].id))
@@ -5271,35 +6024,49 @@ await persistLive(liveM.list,liveFavsNext)
 await stage(66,'还原网盘收藏 '+String(counts.pikpakFavs)+' 条…')
 const pikCur=sanitizePikPakFavList(thaw(Storage.get('vpPikpakFavs')??[]))
 const pikInc=sanitizePikPakFavList(backup.pikpakFavs)
-const pikM=over?{list:pikInc,added:pikInc.length}:mergePikpakFavs(pikCur,pikInc)
+const pikM=(over&&hasField('pikpakFavs'))?{list:pikInc,added:pikInc.length}:mergePikpakFavs(pikCur,pikInc)
 try{Storage.set('vpPikpakFavs',pikM.list)}catch(e){}
 setPikEpoch(pikEpoch+1)
 await stage(72,'还原追剧 '+String(counts.follow)+' 部、观看历史 '+String(counts.watchHistory)+' 条…')
-const folM=over?{list:backup.follow||[],added:(backup.follow||[]).length}:mergeByKey(followRef.current,backup.follow||[],(f:any)=>String(f.sourceFile||'')+'|'+String(f.vodId||''))
+const folM=(over&&hasField('follow'))?{list:refs.follow,added:refs.follow.length}:mergeByKey(followRef.current,refs.follow,(f:any)=>String(f.sourceFile||'')+'|'+String(f.vodId||''))
 saveFollow(folM.list)
-const watM=over?{list:backup.watchHistory||[],added:(backup.watchHistory||[]).length}:mergeByKey(loadHistory(),backup.watchHistory||[],(h:any)=>String(h.sourceFile||'')+'|'+String(h.vodId||''))
+const watM=(over&&hasField('watchHistory'))?{list:refs.watchHistory,added:refs.watchHistory.length}:mergeByKey(loadHistory(),refs.watchHistory,(h:any)=>String(h.sourceFile||'')+'|'+String(h.vodId||''))
 Storage.set('history',watM.list.slice(0,20));setHistoryList(watM.list.slice(0,20) as HistoryEntry[])
-const shNext=over?(backup.searchHistory||[]):[...new Set([...searchHist,...(backup.searchHistory||[])])].slice(0,20)
+const shNext=(over&&hasField('searchHistory'))?(backup.searchHistory||[]):[...new Set([...searchHist,...(backup.searchHistory||[])])].slice(0,20)
 Storage.set('vpSearchHistory',shNext);setSearchHist(shNext)
-const pinNext=over?(backup.pinnedSources||[]):[...new Set([...pins,...(backup.pinnedSources||[])])]
+const pinNext=(over&&hasField('pinnedSources'))?refs.pinnedSources:[...new Set([...pins,...refs.pinnedSources])]
 setPins(pinNext);setPinList(pinNext)
-const delNext=over?(backup.deletedSources||[]):[...new Set([...thaw(Storage.get<string[]>('srcDeleted')??[]),...(backup.deletedSources||[])])].slice(-300)
+const delNext=(over&&hasField('deletedSources'))?refs.deletedSources:[...new Set([...thaw(Storage.get<string[]>('srcDeleted')??[]),...refs.deletedSources])].slice(-300)
 Storage.set('srcDeleted',delNext)
-if(over||backup.demoGone)Storage.set('demoGone',backup.demoGone===true)
-if(backup.searchScope){setSearchScope(backup.searchScope);Storage.set('vpScope',backup.searchScope)}
-if(backup.http&&(backup.http.ua||backup.http.referer)){setUa(backup.http.ua||'');setReferer(backup.http.referer||'');Storage.set('http',{ua:backup.http.ua||'',referer:backup.http.referer||''})}
+if((over&&hasField('demoGone'))||backup.demoGone)Storage.set('demoGone',backup.demoGone===true)
+if(hasField('searchScope')){setSearchScope(backup.searchScope||'quality');Storage.set('vpScope',backup.searchScope||'quality')}
+if(hasField('http')){setUa((backup.http&&backup.http.ua)||'');setReferer((backup.http&&backup.http.referer)||'');Storage.set('http',{ua:(backup.http&&backup.http.ua)||'',referer:(backup.http&&backup.http.referer)||''})}
 await stage(80,'还原音乐收藏 '+String(counts.musicFavs)+' 首、歌单 '+String(counts.musicPlaylists)+' 份…')
 const musCur={favorites:thaw(Storage.get('vpMusic_favorites')??[]),history:thaw(Storage.get('vpMusic_history')??[]),playlists:thaw(Storage.get('vpMusic_playlists')??[]),searchHistory:thaw(Storage.get('vpMusic_search_history')??[]),quality:String(Storage.get('vpMusic_quality')??'320k'),playMode:String(Storage.get('vpMusic_play_mode')??'sequence')}
-const musDataM=over?{data:backup.musicData,added:0}:mergeMusicData(musCur,backup.musicData)
+const musDataM=(over&&hasField('musicData'))?{data:backup.musicData,added:0}:mergeMusicData(musCur,backup.musicData)
 if(musDataM.data){Storage.set('vpMusic_favorites',musDataM.data.favorites);Storage.set('vpMusic_history',musDataM.data.history);Storage.set('vpMusic_playlists',musDataM.data.playlists);Storage.set('vpMusic_search_history',musDataM.data.searchHistory);Storage.set('vpMusic_quality',musDataM.data.quality);Storage.set('vpMusic_play_mode',musDataM.data.playMode)}
 await stage(84,'还原音乐源 0/'+String(counts.musicSources)+'…')
-const musSt=await importMusicSources(backup.musicSources||[],over,(d:number,t:number)=>{showTaskProgress('version',84+Math.round((d/Math.max(1,t))*14));showTaskProgress('version',undefined,'还原音乐源 '+String(d)+'/'+String(t)+'…')})
+const musSt=await importMusicSources(backup.musicSources||[],over&&hasField('musicSources'),(d:number,t:number)=>{showTaskProgress('version',84+Math.round((d/Math.max(1,t))*14));showTaskProgress('version',undefined,'还原音乐源 '+String(d)+'/'+String(t)+'…')})
 setMusicSourcesEpoch((v:number)=>v+1)
 const msg='一键还原（'+(over?'覆盖':'合并')+'）：源新增 '+String(st.added)+'、更新 '+String(st.updated)+'、跳过 '+String(st.skipped)+'；源链接收藏 '+String(favM.list.length)+' 条；直播 '+String(liveM.list.length)+' 份；网盘收藏 '+String(pikM.list.length)+' 条；音乐源新增 '+String(musSt.added)+'、跳过 '+String(musSt.skipped)+'、失败 '+String(musSt.failed)+'；追剧 '+String(folM.list.length)+' 部；观看历史 '+String(watM.list.length)+' 条；音乐收藏/歌单已还原'
 pushDiag(msg);setNotice(msg)
 await stage(100,'还原完成')
 clearTaskProgressLater('version')
-}catch(e){clearTaskProgress('version');throw e}
+}catch(e){clearTaskProgress('version');try{
+for(const k of snapKeys)Storage.set(k,snap[k])
+livePlaylistsRef.current=snapLive.list;liveFavsRef.current=snapLive.favs
+setLivePlaylists(snapLive.list);setLiveFavs(snapLive.favs)
+await persistLive(snapLive.list,snapLive.favs)
+setSiteFavs(Array.isArray(snap.vpSiteFavs)?snap.vpSiteFavs:[])
+setSiteImported(Array.isArray(snap.vpSiteImported)?snap.vpSiteImported:[])
+if(Array.isArray(snap.vpFollow))saveFollow(snap.vpFollow)
+setPins(Array.isArray(snap.pinnedSrc)?snap.pinnedSrc:[])
+setHistoryList(Array.isArray(snap.history)?snap.history:[])
+setSearchHist(Array.isArray(snap.vpSearchHistory)?snap.vpSearchHistory:[])
+setSearchScope(String(snap.vpScope||'quality'))
+setUa((snap.http&&snap.http.ua)||'');setReferer((snap.http&&snap.http.referer)||'')
+setPikEpoch(pikEpoch+1)
+pushDiag('一键还原失败，已回滚设置与直播数据')}catch(_e){}throw e}
 }
  // 切换当前源（源库页里点源名）：留在源库，只把列表收起来。
  // 不切 Tab：TabView 的选中在按钮动作里改不动，别假装切了。
@@ -5320,31 +6087,43 @@ setNotice('已切到 '+s.name+'。填关键词就能搜这个源')
 pushDiag('已切到 '+s.name+'（搜索段就地换源）')
 }
  // —— 直播 Tab（单独一页，排在源库后、设置前）——
-const liveSel=livePlaylists.find(p=>p.id===liveSelId)??livePlaylists[0]??null
-const liveGroupList=liveSel?liveGroups(liveSel.channels):[]
+// 直播仓派生只在直播抽屉内算：频道过滤/分组统计不为隐藏模块跑。
+const needLive=drawer==='live'||livePlaying
+const liveSel=needLive?(livePlaylists.find(p=>p.id===liveSelId)??livePlaylists[0]??null):null
+// 分组只在分类步需要：选源步/频道步/收藏步不扫全表算分组；算过按频道表引用缓存。
+const liveDerived=liveDerivedRef.current
+if(liveSel&&liveDerived.pl!==liveSel){liveDerived.pl=liveSel;liveDerived.groups=null;liveDerived.shownKey='';liveDerived.shown=[]}
+const liveGroupList=(liveSel&&liveSub==='channel'&&liveStep==='group')?(liveDerived.groups??(liveDerived.groups=liveGroups(liveSel.channels))):[]
  // 分类全部直接显示：等宽网格多行（手机 2 列宽胶囊全名、宽屏 3/4 列），不横滑隐藏；
  // 「全部」带总计数，各分类带本组频道数，一眼看清每组多少台。
-const liveGroupItems=[{name:'全部',count:liveSel?liveSel.channels.length:0}].concat(liveGroupList)
-const liveGroupCols=deviceWidth()>=1000?4:deviceWidth()>=700?3:2
-const liveGroupW=Math.floor((deviceWidth()-56-(liveGroupCols-1)*8)/liveGroupCols)
-const liveShownAll=liveSel?liveSel.channels.filter(ch=>{
- // 收藏子 tab 只看收藏频道（不受分组筛选影响），频道子 tab 看全部分组。
-if(liveSub==='fav')return liveFavs.includes(liveChannelKey(ch))&&(!liveFilter.trim()||ch.name.toLowerCase().indexOf(liveFilter.trim().toLowerCase())>=0)
-if(liveGroup!=='全部'&&normLiveGroup(ch.group)!==liveGroup)return false
+const liveInGroupStep=!!liveSel&&liveSub==='channel'&&liveStep==='group'
+const liveGroupItems=liveInGroupStep?[{name:'全部',count:liveSel.channels.length}].concat(liveGroupList):[]
+const liveDw=liveInGroupStep?deviceWidth():0
+const liveGroupCols=liveDw>=1000?4:liveDw>=700?3:2
+const liveGroupW=Math.floor((liveDw-56-(liveGroupCols-1)*8)/liveGroupCols)
+// 频道过滤只在收藏步/频道步算：选源步与分类步不扫上万频道（此前 liveGroup='' 也全表过滤）。
+// 结果按（子tab/分类/筛选/收藏表引用）缓存，翻页与无关重渲染不重算。
+const liveNeedShown=needLive&&!!liveSel&&(liveSub==='fav'||liveStep==='channel')
+const liveShownKey=liveNeedShown?[liveSub,liveGroup,liveFilter.trim().toLowerCase(),liveSub==='fav'?liveFavs.length:0].join('|'):''
+if(liveNeedShown&&(liveDerived.shownKey!==liveShownKey||(liveSub==='fav'&&liveDerived.favs!==liveFavs))){
+liveDerived.shownKey=liveShownKey;liveDerived.favs=liveFavs
 const q=liveFilter.trim().toLowerCase()
+const favSet=liveSub==='fav'?new Set(liveFavs):null
+liveDerived.shown=liveSel.channels.filter(ch=>{
+ // 收藏子 tab 只看收藏频道（不受分组筛选影响），频道子 tab 看全部分组。
+if(favSet)return (favSet.has(liveFavKey(liveSel,ch))||favSet.has(liveChannelKey(ch)))&&(!q||ch.name.toLowerCase().indexOf(q)>=0)
+if(liveGroup!=='全部'&&normLiveGroup(ch.group)!==liveGroup)return false
 return !q||ch.name.toLowerCase().indexOf(q)>=0||ch.group.toLowerCase().indexOf(q)>=0
-}):[]
+})
+}
+const liveShownAll=liveNeedShown?liveDerived.shown:[]
+const liveFavSet=liveNeedShown?(liveDerived.favSetFor===liveFavs?liveDerived.favSet:(liveDerived.favSetFor=liveFavs,liveDerived.favSet=new Set(liveFavs))):null
  // 全部频道翻页：每页 50 条，与全部源同一套翻页样式。
 const LIVE_PAGE=50
 const livePages=Math.max(1,Math.ceil(liveShownAll.length/LIVE_PAGE))
 const livePageCur=Math.min(livePage,livePages-1)
 const liveShown=liveShownAll.slice(livePageCur*LIVE_PAGE,livePageCur*LIVE_PAGE+LIVE_PAGE)
-const livePager=livePages>1?<HStack spacing={6}>
-<Button title="上一页" buttonStyle="bordered" controlSize="small" disabled={livePageCur<=0} action={()=>setLivePage(livePageCur-1)}/>
-<Text font="caption" foregroundStyle="systemGray">{'第 '+String(livePageCur+1)+' / '+String(livePages)+' 页 · 共 '+String(liveShownAll.length)+' 条'}</Text>
-<Spacer/>
-<Button title="下一页" buttonStyle="bordered" controlSize="small" disabled={livePageCur>=livePages-1} action={()=>setLivePage(livePageCur+1)}/>
-</HStack>:null
+const livePager=livePages>1?<VpPager label={'第 '+String(livePageCur+1)+' / '+String(livePages)+' 页 · 共 '+String(liveShownAll.length)+' 条'} prevDisabled={livePageCur<=0} nextDisabled={livePageCur>=livePages-1} onPrev={()=>setLivePage(livePageCur-1)} onNext={()=>setLivePage(livePageCur+1)}/>:null
 const confirmLiveLink=()=>{
 const parts=String(liveUrl??'').trim().split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean)
 const ok=parts.length>0&&parts.every(p=>/^https?:\/\/\S+\.\S+/i.test(p))
@@ -5352,17 +6131,17 @@ if(!ok){setLiveNotice('链接格式不对：填 http 开头的直播源链接（
 setLiveLinkOpen(false);setLiveUrl('')
 void task('lib',async()=>{await keeperStart();try{await importLiveFromLinks(parts)}finally{await keeperStop()}})
 }
-const liveView=[
-livePlaying?<Section>
-{<AVPlayerView player={player} pipStatus={pipStatus} renderingMode="controller" showsPlaybackControls canStartPictureInPictureAutomaticallyFromInline frame={{height:280}}/>}
+const liveView=needLive?[
+livePlaying?<Section key="vpLivePlayingSection">
+{livePlayerView()}
 <HStack spacing={6}>
 <VStack alignment="leading" spacing={2}>
-<Text font={17} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{liveCur?liveCur.channel.name:''}</Text>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{liveCur?(liveCur.channel.group?liveCur.channel.group+' · ':'')+'线路 '+String(liveCur.lineIndex+1)+'/'+String(liveCur.channel.lines.length):''}</Text>
+<Text font="body" fontWeight="bold" foregroundStyle={VP_PRIMARY}>{liveCur?liveCur.channel.name:''}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{liveCur?(liveCur.channel.group?liveCur.channel.group+' · ':'')+'线路 '+String(liveCur.lineIndex+1)+'/'+String(liveCur.channel.lines.length):''}</Text>
 </VStack>
 <Spacer/>
-{liveCur?<Button title={liveFavs.includes(liveChannelKey(liveCur.channel))?'★ 已收藏':'☆ 收藏'} buttonStyle="bordered" controlSize="small" action={()=>toggleLiveFav(liveChannelKey(liveCur.channel))}/>:null}
-<Button title="收起" buttonStyle="bordered" controlSize="small" action={stopLive}/>
+{liveCur?<VpIconButton icon={isLiveFav(liveFavs,livePlaylists.find(p=>p.id===liveCur.playlistId)??liveSel,liveCur.channel)?'star.fill':'star'} label={isLiveFav(liveFavs,livePlaylists.find(p=>p.id===liveCur.playlistId)??liveSel,liveCur.channel)?'取消收藏频道':'收藏频道'} selected={isLiveFav(liveFavs,livePlaylists.find(p=>p.id===liveCur.playlistId)??liveSel,liveCur.channel)} action={()=>toggleLiveFav(livePlaylists.find(p=>p.id===liveCur.playlistId)??liveSel,liveCur.channel)}/>:null}
+<VpIconButton icon="chevron.down" label="收起" action={stopLive}/>
 </HStack>
 {liveCur&&liveCur.channel.lines.length>1?<HStack spacing={6}>
 {liveCur.channel.lines.map((l,i)=><Button key={'ll'+String(i)} title={(i===liveCur.lineIndex?'✓ ':'')+'线路'+String(i+1)} buttonStyle={i===liveCur.lineIndex?'borderedProminent':'bordered'} controlSize="small" disabled={busy.play} action={()=>void task('play',()=>playLive(liveCur.playlistId,liveCur.channel,i))}/>)}
@@ -5370,79 +6149,104 @@ livePlaying?<Section>
 {!liveErr&&liveWait?<VpStatus busy text={liveWait} color="systemOrange"/>:null}
 {liveErr?<VpStatus icon="exclamationmark.triangle.fill" text={liveErr} color="systemRed"/>:null}
 </Section>:null,
-  // 直播播放时不显示直播源模块（导入/播放列表/频道列表全收起），只留播放器与线路切换。
-livePlaying?null:<Section title={'直播源（'+String(livePlaylists.length)+' 份）'}>
+  // 直播播放不锁子 tab：播放器留顶部，源/频道/收藏内容在下方照常切换。
+liveSub!=='source'?null:<Section title={'直播源（'+String(livePlaylists.length)+' 份）'}>
 {liveNotice?<VpStatus icon={vpNoticeTone(liveNotice)==='systemGreen'?'checkmark.circle.fill':'info.circle.fill'} text={liveNotice} color={vpNoticeTone(liveNotice)} onClose={()=>setLiveNotice('')}/>:null}
 {!livePlaying&&liveWait?<VpStatus busy text={liveWait} color="systemOrange"/>:null}
 {!livePlaying&&liveErr?<VpStatus icon="exclamationmark.triangle.fill" text={liveErr} color="systemRed"/>:null}
 <HStack spacing={6}>
 <Button title="导入直播" buttonStyle="borderedProminent" controlSize="small" disabled={busy.lib} action={()=>{setLiveLinkOpen(false);setLiveImportMenu(!liveImportMenu)}}/>
 {livePlaylists.some(p=>/^https?:\/\//i.test(p.source))?<Button title="一键更新" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',async()=>{await keeperStart();try{await updateAllLive()}finally{await keeperStop()}})}/>:null}
+<Button title="导出直播备份" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',()=>exportModuleBackup('live'))}/>
 </HStack>
 {liveImportMenu?<VStack alignment="leading" spacing={6}>
 <Button title="导入直播文件（.m3u/.txt/.json）" buttonStyle="bordered" disabled={busy.lib} action={()=>{setLiveImportMenu(false);void task('lib',importLivePickedFiles)}}/>
 <Button title="导入直播链接（m3u/txt/TVBox/节目单）" buttonStyle="bordered" disabled={busy.lib} action={()=>{setLiveImportMenu(false);setLiveUrl('');setLiveLinkOpen(true)}}/>
 </VStack>:null}
-{livePlaylists.some(p=>/^https?:\/\//i.test(p.source))?<Text font="caption2" foregroundStyle="systemGray">已导入的订阅链接每日首次打开自动更新，也可点「一键更新」；更新保留收藏，失败保留旧频道表。</Text>:null}
+{livePlaylists.some(p=>/^https?:\/\//i.test(p.source))?<Text font="caption2" foregroundStyle={VP_SECONDARY}>已导入的订阅链接每日首次打开自动更新，也可点「一键更新」；更新保留收藏，失败保留旧频道表。</Text>:null}
 {liveLinkOpen?<VStack spacing={4}>
-<HStack spacing={8}><TextField title="直播源链接（.m3u/.txt，可多行）" value={liveUrl} onChanged={setLiveUrl}/>{liveUrl?<Button title="✕" buttonStyle="bordered" controlSize="small" action={()=>setLiveUrl('')}/>:null}</HStack>
+<HStack spacing={8}><TextField title="直播源链接（.m3u/.txt，可多行）" value={liveUrl} onChanged={setLiveUrl}/>{liveUrl?<Button title="✕" accessibilityLabel="清除输入" buttonStyle="bordered" controlSize="small" frame={{width:44,height:44}} action={()=>setLiveUrl('')}/>:null}</HStack>
 <HStack spacing={6}>
-<Text font="caption2" foregroundStyle="systemGray">填好后点确认开始导入</Text>
+<Text font="caption2" foregroundStyle={VP_SECONDARY}>填好后点确认开始导入</Text>
 <Spacer/>
 <Button title="确认" buttonStyle="borderedProminent" disabled={busy.lib} action={confirmLiveLink}/>
 </HStack>
 </VStack>:null}
-{livePlaylists.length>1?<Picker title="播放列表" pickerStyle="menu" value={liveSel?liveSel.id:''} onChanged={(v:string)=>{setLiveSelId(v);setLiveGroup('全部');setLivePage(0);const np=livePlaylistsRef.current.find(p=>p.id===v);if(np&&np.epgUrl)void fetchLiveEpg(np)}}>
-{livePlaylists.map(p=><Text key={p.id} tag={p.id}>{p.name+'（'+String(p.channels.length)+'）'}</Text>)}
-</Picker>:null}
-{liveSel?<HStack spacing={6}>
-<Text font="caption" foregroundStyle="systemGray">{liveSel.name+' · '+String(liveSel.channels.length)+' 个频道 · '+String(liveGroupList.length)+' 个分组'}</Text>
-<Spacer/>
-{/^https?:\/\//i.test(liveSel.source)?<Button title="刷新" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',async()=>{await keeperStart();try{await importLiveFromLinks([liveSel.source])}finally{await keeperStop()}})}/>:null}
-<Button title="删除" buttonStyle="bordered" controlSize="small" role="destructive" disabled={busy.lib} action={()=>void task('lib',()=>deleteLivePlaylist(liveSel.id))}/>
-</HStack>:<VpEmpty icon="tv" title="还没有直播源" desc="导入 .m3u/.txt/.json 直播文件或 m3u/txt/TVBox/节目单链接，频道会按分组列在这里，点频道直接播放。站点合集里带的直播引用也会自动进这里。" actionTitle="导入直播" actionIcon="square.and.arrow.down" action={()=>{setLiveLinkOpen(false);void task('lib',importLivePickedFiles)}}/>}
+{/* 频道子 tab 已可直接选源，每份源的刷新/删除也在选源行上；源子 tab 只留导入/一键更新/说明，不再显示无法切换的单源行。JSX 子节点里注释必须用此形态，裸 // 会被当文本子节点，宿主构建报 t.__type__ undefined。 */}
+{liveSel?null:<VpEmpty icon="tv" title="还没有直播源" desc="导入 .m3u/.txt/.json 直播文件或 m3u/txt/TVBox/节目单链接，频道会按分组列在这里，点频道直接播放。站点合集里带的直播引用也会自动进这里。" actionTitle="导入直播" actionIcon="square.and.arrow.down" action={()=>{setLiveLinkOpen(false);void task('lib',importLivePickedFiles)}}/>}
 </Section>,
-livePlaying?null:liveSel?<Section title={liveSub==='fav'?'收藏频道':'频道'}>
-<VpSearch title={liveSub==='fav'?'搜索收藏频道':'搜索频道'} value={liveFilter} onChanged={(v:string)=>{setLiveFilter(v);setLivePage(0)}} onClear={()=>{setLiveFilter('');setLivePage(0)}}/>
-{liveSub==='fav'?null:<VStack alignment="leading" spacing={8}>
+liveSub==='source'?null:liveSel?<Section title={liveSub==='fav'?'收藏频道':(liveStep==='source'?'选择直播源':(liveStep==='group'?'选择频道分类':'频道'))}>
+{liveSub==='channel'&&liveStep==='source'?<VStack alignment="leading" spacing={8}>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'共 '+String(livePlaylists.length)+' 份直播源，点一份进入它的频道分类'}</Text>
+{livePlaylists.map(pl=><HStack key={'livesrc'+pl.id} spacing={6}>
+{/* 选源与刷新/删除是同行独立按钮，各自 borderless/bordered 独立命中框，点刷新/删除不触发选源。 */}
+<Button buttonStyle="borderless" accessibilityLabel={'选择直播源 '+pl.name} accessibilityAddTraits={pl.id===liveSel.id?'isSelected':undefined} action={vpGuarded(()=>{setLiveSelId(pl.id);setLiveGroup('');setLiveFilter('');setLivePage(0);setLiveStep('group');if(pl.epgUrl)void fetchLiveEpg(pl)})}>
+<HStack spacing={8} contentShape="rect" frame={{height:56}}>
+<Image systemName="tv" foregroundStyle={pl.id===liveSel.id?VP_ACCENT:VP_SECONDARY} frame={{width:24}}/>
+<VStack alignment="leading" spacing={2}>
+<Text font="callout" fontWeight={pl.id===liveSel.id?'bold':'semibold'} foregroundStyle={pl.id===liveSel.id?VP_ACCENT:VP_PRIMARY} lineLimit={1}>{pl.name}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{String(pl.channels.length)+' 个频道'}</Text>
+</VStack>
+<Spacer/>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'›'}</Text>
+</HStack>
+</Button>
+{/^https?:\/\//i.test(pl.source)?<Button title="刷新" buttonStyle="bordered" controlSize="small" disabled={busy.lib} accessibilityLabel={'刷新直播源 '+pl.name} action={vpGuarded(()=>void task('lib',async()=>{await keeperStart();try{if(await refreshLivePlaylist(pl,true))setLiveNotice('已刷新直播源「'+pl.name+'」')}finally{await keeperStop()}}))}/>:null}
+<Button title="删除" buttonStyle="bordered" controlSize="small" role="destructive" disabled={busy.lib} accessibilityLabel={'删除直播源 '+pl.name} action={vpGuarded(()=>void task('lib',async()=>{await deleteLivePlaylist(pl.id);setLiveStep('source');setLiveGroup('');setLiveFilter('');setLivePage(0)}))}/>
+</HStack>)}
+</VStack>:null}
+{liveSub==='channel'&&liveStep==='group'?<VStack alignment="leading" spacing={8}>
+<HStack spacing={8}>
+<Button title="换直播源" buttonStyle="bordered" controlSize="small" action={()=>setLiveStep('source')}/>
+<Text font="caption" foregroundStyle={VP_SECONDARY} lineLimit={1}>{liveSel.name+' · '+String(liveSel.channels.length)+' 个频道'}</Text>
+</HStack>
 {chunk(liveGroupItems,liveGroupCols).map((row,ri)=><HStack key={'lg'+String(ri)} spacing={8}>
-{row.map(g=><VpGroupChip key={g.name} title={g.name} count={g.count} width={liveGroupW} selected={g.name===liveGroup} action={()=>{setLiveGroup(g.name);setLivePage(0)}}/>)}
+{row.map(g=><VpGroupChip key={g.name} title={g.name} count={g.count} width={liveGroupW} selected={g.name===liveGroup} action={()=>{setLiveGroup(g.name);setLivePage(0);setLiveStep('channel')}}/>)}
 {Array.from({length:liveGroupCols-row.length}).map((_,k)=><Text key={'lgpad'+String(ri)+'_'+String(k)} font="caption" frame={{width:liveGroupW,height:48}}>{' '}</Text>)}
 </HStack>)}
-</VStack>}
-<Text font={12} foregroundStyle={VP_SECONDARY}>{(liveSub==='fav'?'收藏':liveGroup)+' · '+String(liveShownAll.length)+' 个频道'+(liveFilter.trim()?'（已按「'+liveFilter.trim()+'」筛选）':'')}</Text>
-{livePager}
-{liveShown.length?liveShown.map(ch=>{
-const key=liveChannelKey(ch)
+</VStack>:null}
+{liveSub==='fav'||liveStep==='channel'?<VpSearch title={liveSub==='fav'?'搜索收藏频道':'搜索频道'} value={liveFilter} onChanged={(v:string)=>{setLiveFilter(v);setLivePage(0)}} onClear={()=>{setLiveFilter('');setLivePage(0)}}/>:null}
+{liveSub==='channel'&&liveStep==='channel'?<HStack spacing={8}>
+<Button title="换直播源" buttonStyle="bordered" controlSize="small" action={()=>setLiveStep('source')}/>
+<Button title="选分类" buttonStyle="bordered" controlSize="small" action={()=>setLiveStep('group')}/>
+<Text font="caption" foregroundStyle={VP_SECONDARY} lineLimit={1}>{liveSel.name}</Text>
+</HStack>:null}
+{liveSub==='fav'||liveStep==='channel'?<Text font="caption" foregroundStyle={VP_SECONDARY}>{(liveSub==='fav'?'收藏':liveGroup)+' · '+String(liveShownAll.length)+' 个频道'+(liveFilter.trim()?'（已按「'+liveFilter.trim()+'」筛选）':'')}</Text>:null}
+{liveSub==='fav'||liveStep==='channel'?livePager:null}
+{(liveSub==='fav'||liveStep==='channel')&&liveShown.length?liveShown.map(ch=>{
+const key=liveFavKey(liveSel,ch)
+// 每行收藏态/正在播只算一次（此前 isLiveFav 线性扫收藏表 4 次、epgNowText 算 2 次）。
+const fav=liveFavSet?(liveFavSet.has(key)||liveFavSet.has(liveChannelKey(ch))):false
+const epgText=epgNowText(liveEpg[liveSel.id],ch)
 const cur=livePlaying&&liveCur?.channel.name===ch.name&&liveCur?.channel.group===ch.group
 return <HStack key={key} spacing={8}>
-<Button buttonStyle="borderless" action={vpGuarded(()=>toggleLiveFav(key))}><Image systemName={liveFavs.includes(key)?'star.fill':'star'} foregroundStyle={liveFavs.includes(key)?'#F5A623':VP_SECONDARY} frame={{width:32,height:40}} contentShape="rect"/></Button>
+<Button buttonStyle="borderless" accessibilityLabel={fav?'取消收藏此频道':'收藏此频道'} accessibilityAddTraits={fav?'isSelected':undefined} action={vpGuarded(()=>toggleLiveFav(liveSel,ch))}><Image systemName={fav?'star.fill':'star'} foregroundStyle={fav?'#F5A623':VP_SECONDARY} frame={{width:44,height:44}} contentShape="rect"/></Button>
 <Button buttonStyle="borderless" disabled={busy.play} action={vpGuarded(()=>void task('play',()=>playLive(liveSel.id,ch)))}>
 <HStack spacing={8} contentShape="rect">
 <Image systemName={cur?'speaker.wave.2.fill':'tv'} foregroundStyle={cur?VP_ACCENT:VP_SECONDARY}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={16} fontWeight={cur?'bold':'semibold'} foregroundStyle={cur?VP_ACCENT:VP_PRIMARY}>{ch.name}</Text>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{normLiveGroup(ch.group)+(ch.lines.length>1?' · '+String(ch.lines.length)+' 条线路':'')+(liveChannelIpv6Only(ch)?' · IPv6':'')}</Text>
+<Text font="callout" fontWeight={cur?'bold':'semibold'} foregroundStyle={cur?VP_ACCENT:VP_PRIMARY}>{ch.name}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{normLiveGroup(ch.group)+(ch.lines.length>1?' · '+String(ch.lines.length)+' 条线路':'')+(liveChannelIpv6Only(ch)?' · IPv6':'')}</Text>
 {/* 正在播另起一行（紫色），与分组/线路元信息分开；EPG 未加载/对不上时不占行。 */}
-{epgNowText(liveEpg[liveSel.id],ch)?<Text font={12} foregroundStyle={VP_ACCENT} lineLimit={1}>{epgNowText(liveEpg[liveSel.id],ch)}</Text>:null}
+{epgText?<Text font="caption" foregroundStyle={VP_ACCENT} lineLimit={1}>{epgText}</Text>:null}
 </VStack>
 <Spacer/>
-<Text font="caption" foregroundStyle="systemGray">{'›'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'›'}</Text>
 </HStack>
 </Button>
 </HStack>
-}):(liveSub==='fav'&&!liveFilter.trim()?<VpEmpty icon="star" title="还没有收藏频道" desc="点频道左边的星标收藏，收藏的频道会集中在这里，找台不用翻分组。" actionTitle="看全部频道" actionIcon="tv" action={()=>{setLiveSub('channel');setLiveGroup('全部');setLivePage(0)}}/>:<VpEmpty icon="magnifyingglass" title="没有匹配的频道" desc="这个分组/搜索下没有频道，换个关键词或清除筛选。" actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>{setLiveFilter('');setLiveGroup('全部');setLivePage(0)}}/>)}
-{livePager}
+}):(liveSub!=='fav'&&liveStep!=='channel'?null:(liveSub==='fav'&&!liveFilter.trim()?<VpEmpty icon="star" title="还没有收藏频道" desc="点频道左边的星标收藏，收藏的频道会集中在这里，找台不用翻分组。" actionTitle="看全部频道" actionIcon="tv" action={()=>{setLiveSub('channel');setLiveStep('source');setLiveGroup('');setLivePage(0)}}/>:<VpEmpty icon="magnifyingglass" title="没有匹配的频道" desc="这个分组/搜索下没有频道，换个关键词或清除筛选。" actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>{setLiveFilter('');setLiveGroup('全部');setLivePage(0)}}/>))}
+{liveSub==='fav'||liveStep==='channel'?livePager:null}
 </Section>:null
-]
-const libView=[
+]:[null,null,null]
+const libView=(drawer==='home'&&stage!=='detail'&&videoSub==='mine')?[
 <Section title={'源库（'+String(sources.length)+'）'+(pinsLive?'· 置顶 '+String(pinsLive):'')}>
 <VpStatus icon="checkmark.circle.fill" color="systemGreen" text={'当前源：'+source.name+(siteMap[source.file]?' · '+siteMap[source.file].site:'')+(pinsLive?' · 置顶 '+String(pinsLive)+' 个':'')}/>
 <HStack spacing={6}>
 <Button title="导入源" buttonStyle="borderedProminent" controlSize="small" disabled={busy.lib} action={()=>{setLinkOpen(false);setLibExpanded(false);setSiteOpen(false);setImportMenu(!importMenu)}}/>
 <Button title={libExpanded?'收起':'全部源'} buttonStyle="bordered" controlSize="small" action={()=>{setLinkOpen(false);setImportMenu(false);setSiteOpen(false);setLibExpanded(!libExpanded)}}/>
 <Button title={siteOpen?'收起':'源链接'} buttonStyle="bordered" controlSize="small" action={()=>{setLinkOpen(false);setImportMenu(false);setLibExpanded(false);if(!siteOpen){void fillFavTitles(siteFavs);setNotice('源站链接：已解析 '+String(siteParsed)+'/'+String(siteTotal)+' 个源，去重后 '+String(siteGroups.groups.length)+' 个站点')}setSiteOpen(!siteOpen);setSitePage(0)}}/>
-<Button title="分享库" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>{setLinkOpen(false);setImportMenu(false);setLibExpanded(false);setSiteOpen(false);void task('lib',askShareLibrary)}}/>
+<Button title="导出视频备份" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>{setLinkOpen(false);setImportMenu(false);setLibExpanded(false);setSiteOpen(false);void task('lib',askVideoBackup)}}/>
 </HStack>
 {importMenu?<VStack alignment="leading" spacing={6}>
 <Button title="导入源文件（.py/.js/.json/.m3u/.txt）" buttonStyle="bordered" disabled={busy.lib} action={()=>{setImportMenu(false);void task('lib',importPickedFiles)}}/>
@@ -5450,7 +6254,7 @@ const libView=[
 </VStack>:null}
 {progressMap.lib?<VStack alignment="leading" spacing={6}>
 <VpProgress label={progressMap.lib.label} pct={progressMap.lib.pct}/>
-{keeperStatusText(keeperUi)?<HStack spacing={8}><Text font="caption2" foregroundStyle="systemGray">{keeperStatusText(keeperUi)}</Text><Spacer/>{keeperUi==='pip-closed'||keeperUi==='pip-failed'?<Button title="重新开启" buttonStyle="bordered" controlSize="small" action={()=>pipCtl.reopen()}/>:null}</HStack>:null}
+{keeperStatusText(keeperUi)?<HStack spacing={8}><Text font="caption2" foregroundStyle={VP_SECONDARY}>{keeperStatusText(keeperUi)}</Text><Spacer/>{keeperUi==='pip-closed'||keeperUi==='pip-failed'?<Button title="重新开启" buttonStyle="bordered" controlSize="small" action={()=>pipCtl.reopen()}/>:null}</HStack>:null}
 </VStack>:null}
 {libExpanded?<HStack spacing={4}>
 <Button title={busy.lib?'自检中':'自检'} buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',selfCheck)}/>
@@ -5464,9 +6268,9 @@ resetAllCaps();crumbDone()
 {userSourceCount>0?<Button title="全删" buttonStyle="bordered" controlSize="small" role="destructive" disabled={busy.lib} action={()=>setDelAll(true)}/>:null}
 </HStack>:null}
 {linkOpen?<VStack spacing={4}>
-<HStack spacing={8}><TextField title="订阅/合集/直播链接（可多行）" value={importUrl} onChanged={onLinkChange}/>{importUrl?<Button title="✕" buttonStyle="bordered" controlSize="small" action={()=>onLinkChange('')}/>:null}</HStack>
+<HStack spacing={8}><TextField title="订阅/合集/直播链接（可多行）" value={importUrl} onChanged={onLinkChange}/>{importUrl?<Button title="✕" accessibilityLabel="清除输入" buttonStyle="bordered" controlSize="small" frame={{width:44,height:44}} action={()=>onLinkChange('')}/>:null}</HStack>
 <HStack spacing={6}>
-<Text font="caption2" foregroundStyle="systemGray">填好后点确认开始导入</Text>
+<Text font="caption2" foregroundStyle={VP_SECONDARY}>填好后点确认开始导入</Text>
 <Spacer/>
 <Button title="确认" buttonStyle="borderedProminent" disabled={busy.lib} action={confirmLinkImport}/>
 </HStack>
@@ -5475,21 +6279,21 @@ resetAllCaps();crumbDone()
 <HStack spacing={6}>
 <Spacer/>
 <Button title="收藏源站" buttonStyle="bordered" controlSize="small" action={()=>setFavImportOpen(!favImportOpen)}/>
-<Button title="导入清单" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',importSiteList)}/>
-<Button title="导出清单" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',exportSiteList)}/>
+<Button title="导入备份" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',importSiteList)}/>
+<Button title="导出备份" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',exportSiteList)}/>
 </HStack>
 {favImportOpen?<VStack alignment="leading" spacing={4}>
 <Text font="caption" foregroundStyle="systemOrange">导入收藏：在下面粘贴站点链接</Text>
 <HStack spacing={6}>
-<TextField title="粘贴要收藏的站点链接" value={favImportText} onChanged={setFavImportText}/>{favImportText?<Button title="✕" buttonStyle="bordered" controlSize="small" action={()=>setFavImportText('')}/>:null}
+<TextField title="粘贴要收藏的站点链接" value={favImportText} onChanged={setFavImportText}/>{favImportText?<Button title="✕" accessibilityLabel="清除输入" buttonStyle="bordered" controlSize="small" frame={{width:44,height:44}} action={()=>setFavImportText('')}/>:null}
 <Button title="确认" buttonStyle="borderedProminent" controlSize="small" action={confirmFavImport}/>
 </HStack>
-<HStack spacing={8}><TextField title="自定义站名（空白等于自动拉取站名）" value={favNameText} onChanged={setFavNameText}/>{favNameText?<Button title="✕" buttonStyle="bordered" controlSize="small" action={()=>setFavNameText('')}/>:null}</HStack>
+<HStack spacing={8}><TextField title="自定义站名（空白等于自动拉取站名）" value={favNameText} onChanged={setFavNameText}/>{favNameText?<Button title="✕" accessibilityLabel="清除输入" buttonStyle="bordered" controlSize="small" frame={{width:44,height:44}} action={()=>setFavNameText('')}/>:null}</HStack>
 </VStack>:null}
 {siteFavs.length?<VStack alignment="leading" spacing={4}>
-<Text font={15} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{'★ 我的收藏（'+String(siteFavs.length)+'）'}</Text>
+<Text font="subheadline" fontWeight="bold" foregroundStyle={VP_PRIMARY}>{'★ 我的收藏（'+String(siteFavs.length)+'）'}</Text>
 {siteFavs.map(f=><VStack key={f.site} alignment="leading" spacing={2}>
-<Text font={15} fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{'★ '+f.name}</Text>
+<Text font="subheadline" fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{'★ '+f.name}</Text>
 <HStack spacing={6}>
 <Button title={f.site.length>30?f.site.slice(0,27)+'…':f.site} buttonStyle="bordered" controlSize="small" action={()=>void openSite(f.site)}/>
 <Spacer/>
@@ -5497,18 +6301,13 @@ resetAllCaps();crumbDone()
 </HStack>
 </VStack>)}
 </VStack>:null}
-<Text font={15} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{'脚本源站（'+String(siteRows.length)+'）'}</Text>
+<Text font="subheadline" fontWeight="bold" foregroundStyle={VP_PRIMARY}>{'脚本源站（'+String(siteRows.length)+'）'}</Text>
 <VpSearch title="过滤已解析站点" value={siteFilter} onChanged={(v:string)=>{setSiteFilter(v);setSitePage(0)}} onClear={()=>{setSiteFilter('');setSitePage(0)}}/>
-{sitePages>1?<HStack spacing={6}>
-<Button title="上一页" buttonStyle="bordered" controlSize="small" disabled={sitePageCur<=0} action={()=>setSitePage(sitePageCur-1)}/>
-<Text font="caption" foregroundStyle="systemGray">{'第 '+String(sitePageCur+1)+' / '+String(sitePages)+' 页 · 共 '+String(siteRows.length)+' 条'}</Text>
-<Spacer/>
-<Button title="下一页" buttonStyle="bordered" controlSize="small" disabled={sitePageCur>=sitePages-1} action={()=>setSitePage(sitePageCur+1)}/>
-</HStack>:null}
+{sitePages>1?<VpPager label={'第 '+String(sitePageCur+1)+' / '+String(sitePages)+' 页 · 共 '+String(siteRows.length)+' 条'} prevDisabled={sitePageCur<=0} nextDisabled={sitePageCur>=sitePages-1} onPrev={()=>setSitePage(sitePageCur-1)} onNext={()=>setSitePage(sitePageCur+1)}/>:null}
 {siteImported.filter(x=>!siteGroups.groups.some(g=>g.site===x.site)).filter(x=>!siteFilter.trim()||x.site.toLowerCase().indexOf(siteFilter.trim().toLowerCase())>=0||x.name.toLowerCase().indexOf(siteFilter.trim().toLowerCase())>=0).map(x=><VStack key={x.site} alignment="leading" spacing={2}>
 <HStack spacing={6}>
-<Text font={15} fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{x.name}</Text>
-<Text font={12} fontWeight="bold" foregroundStyle="systemOrange">无对应源</Text>
+<Text font="subheadline" fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{x.name}</Text>
+<Text font="caption" fontWeight="bold" foregroundStyle="systemOrange">无对应源</Text>
 </HStack>
 <HStack spacing={6}>
 <Text font="footnote" foregroundStyle="systemOrange" frame={{width:36}}>!</Text>
@@ -5519,11 +6318,11 @@ resetAllCaps();crumbDone()
 </VStack>)}
 {siteShown.map(g=><VStack key={g.site} alignment="leading" spacing={2}>
 <HStack spacing={6}>
-<Text font={15} fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{g.names[0]+(g.names.length>1?'（等 '+String(g.names.length)+' 个源）':'')}</Text>
-<Text font={12} foregroundStyle={VP_ACCENT}>{g.kind==='cms'?'CMS 接口':g.kind==='v2'?'规则源':g.kind==='legacy'?'老站源':'脚本源'}</Text>
+<Text font="subheadline" fontWeight="semibold" foregroundStyle={VP_PRIMARY}>{g.names[0]+(g.names.length>1?'（等 '+String(g.names.length)+' 个源）':'')}</Text>
+<Text font="caption" foregroundStyle={VP_ACCENT}>{g.kind==='cms'?'CMS 接口':g.kind==='v2'?'规则源':g.kind==='legacy'?'老站源':'脚本源'}</Text>
 </HStack>
 <HStack spacing={6}>
-<Button title={siteFavs.some(f=>f.site===g.site)?'★':'☆'} buttonStyle="bordered" controlSize="small" frame={{width:36}} action={()=>toggleSiteFav(g.site,g.names[0])}/>
+<Button title={siteFavs.some(f=>f.site===g.site)?'★':'☆'} accessibilityLabel={siteFavs.some(f=>f.site===g.site)?'取消收藏此站点':'收藏此站点'} accessibilityAddTraits={siteFavs.some(f=>f.site===g.site)?'isSelected':undefined} buttonStyle="bordered" controlSize="small" frame={{width:44,height:44}} action={()=>toggleSiteFav(g.site,g.names[0])}/>
 <Button title={g.site.length>34?g.site.slice(0,31)+'…':g.site} buttonStyle="bordered" controlSize="small" action={()=>void openSite(g.site)}/>
 </HStack>
 </VStack>)}
@@ -5532,35 +6331,35 @@ resetAllCaps();crumbDone()
 </VStack>:null}
 {libExpanded?<VStack alignment="leading" spacing={6}>
 <VpSearch title="按名称或源站域名过滤" value={libFilter} onChanged={(v:string)=>{setLibFilter(v);setLibPage(0)}} onClear={()=>{setLibFilter('');setLibPage(0)}}/>
-<Text font={12} foregroundStyle={VP_SECONDARY}>{'共 '+String(filteredSources.length)+' 个源'+(libFilter.trim()?'（已按「'+libFilter.trim()+'」筛选）':'')+' · ★ 置顶排最前'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'共 '+String(filteredSources.length)+' 个源'+(libFilter.trim()?'（已按「'+libFilter.trim()+'」筛选）':'')+' · ★ 置顶排最前'}</Text>
 {libPager}
 {!libShown.length?<VpEmpty icon="magnifyingglass" title="没有匹配的源" desc={'没有名称或域名包含「'+libFilter.trim()+'」的源，换个关键词或清除筛选。'} actionTitle="清除筛选" actionIcon="xmark.circle" action={()=>{setLibFilter('');setLibPage(0)}}/>:null}
 {libShown.map(s=><VStack key={s.file} alignment="leading" spacing={2}>
 <HStack spacing={6}>
-<Button title={pinRank(s.file)<999?'★':'☆'} buttonStyle="bordered" controlSize="small" frame={{width:36}} disabled={busy.lib} action={()=>togglePin(s.file)}/>
+<Button title={pinRank(s.file)<999?'★':'☆'} accessibilityLabel={pinRank(s.file)<999?'取消置顶此源':'置顶此源'} accessibilityAddTraits={pinRank(s.file)<999?'isSelected':undefined} buttonStyle="bordered" controlSize="small" frame={{width:44,height:44}} disabled={busy.lib} action={()=>togglePin(s.file)}/>
 <Button title={(source.file===s.file?'✓ ':'')+s.name+(capsView[s.file]?.searchable===false?(capsView[s.file]?.why==='detail'?'（仅详情）':'（不可搜）'):'')} buttonStyle={source.file===s.file?'borderedProminent':'bordered'} disabled={busy.lib} action={()=>pickSource(s)}/>
 <Spacer/>
 <Button title="删除" buttonStyle="bordered" role="destructive" disabled={busy.lib} action={()=>setDelTarget(s)}/>
 </HStack>
 </VStack>)}
 {libPager}
-<Text font="caption" foregroundStyle="systemGray">{'★ = 置顶（可置顶多个，按置顶先后排）：全源搜索会先搜它们，结果里的源站列表也把它们排最前。'}</Text>
-<Text font="caption" foregroundStyle="systemGray">{'当前：'+source.name+'。导入的 .py / .js 会在本机执行，.json 订阅会展开成多个源，仅导入可信文件。'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'★ = 置顶（可置顶多个，按置顶先后排）：全源搜索会先搜它们，结果里的源站列表也把它们排最前。'}</Text>
+<Text font="caption" foregroundStyle={VP_SECONDARY}>{'当前：'+source.name+'。导入的 .py / .js 会在本机执行，.json 订阅会展开成多个源，仅导入可信文件。'}</Text>
 </VStack>:null}
 </Section>
-]
+]:[]
  // 请求与代理模块已下架：iOS 代理只有 TUN 模式，脚本内代理设置无意义，流量分流交给系统代理。
  // 诊断模块：所有运行日志（操作记录 + 自检 + Python 日志）集中在这里。
  // 诊断筛选：异常 = 错误/失败/异常/超时等关键词（与行内标红同一口径）。
 const diagShown=(diagFilter==='bad'?diagLog.filter(l=>/错误|失败|异常|超时|Error|Exception|timeout|403|502/i.test(l)):diagLog).slice(0,4)
-const diagView=[
+const diagView=(drawer==='settings'&&setSub==='general')?[
 <Section title="诊断日志">
 <VpHead title="诊断日志" subtitle="最近的关键记录，完整日志在文件里"/>
 <HStack spacing={8}>
 <VpChip title="全部" selected={diagFilter==='all'} action={()=>setDiagFilter('all')}/>
 <VpChip title="只看异常" icon="exclamationmark.triangle" selected={diagFilter==='bad'} action={()=>setDiagFilter('bad')}/>
 <Spacer/>
-<Button title="清空" buttonStyle="bordered" role="destructive" disabled={!diagAll.length} action={clearDiag}/>
+<Button title="清空" buttonStyle="bordered" role="destructive" disabled={!diagLog.length} action={clearDiag}/>
 </HStack>
 {diagShown.map((l,i)=>{
     // 错误/失败/超时这类用红色，其余常规条目保持默认色。
@@ -5569,18 +6368,19 @@ const bad=/错误|失败|异常|超时|Error|Exception|timeout|403|502/i.test(l)
 const shown=l.length<=60?l:l.slice(0,60)+'…'
 return <HStack key={String(i)} alignment="top" spacing={8}>
 <Image systemName={bad?'exclamationmark.circle.fill':'checkmark.circle'} foregroundStyle={bad?'systemRed':'systemGreen'}/>
-<Text font={13} foregroundStyle={bad?'systemRed':VP_PRIMARY}>{shown}</Text>
+<Text font="footnote" foregroundStyle={bad?'systemRed':VP_PRIMARY}>{shown}</Text>
 </HStack>
 })}
 {!diagShown.length?<VpEmpty icon={diagFilter==='bad'?'checkmark.shield':'doc.text'} title={diagFilter==='bad'?'最近没有异常记录':'最近没有需要留意的记录'} desc="完整日志在文件里，这里只显示最近的关键记录。"/>:null}
 </Section>,
-]
-const aboutView=[
+]:[]
+const aboutView=drawer==='settings'?[
+setSub==='version'?
 <Section title="版本">
 <VpHead title="版本" subtitle="影视源播放工作台：视频、音乐、直播与网盘"/>
 <HStack spacing={8}>
 <Image systemName="play.rectangle.fill" foregroundStyle={VP_ACCENT}/>
-<Text font={16} fontWeight="bold" foregroundStyle={VP_PRIMARY}>{'VPlayer '+VER_TAG}</Text>
+<Text font="callout" fontWeight="bold" foregroundStyle={VP_PRIMARY}>{'VPlayer '+VER_TAG}</Text>
 <Spacer/>
 <Button title="一键备份" buttonStyle="bordered" controlSize="small" action={()=>void task('lib',backupAll)}/>
 <Button title="一键还原" buttonStyle="bordered" controlSize="small" disabled={busy.lib} action={()=>void task('lib',pickRestore)}/>
@@ -5588,60 +6388,58 @@ const aboutView=[
 {/* 备份/还原进度条贴在按钮下方，只读 version：搜索/lib 进度不串进版本页。 */}
 {progressMap.version?<VpProgress label={progressMap.version.label} pct={progressMap.version.pct}/>:null}
 <VpStatus icon="moon.zzz" text="长任务自动后台保活，切后台、熄屏不中断。"/>
-</Section>,
-<Section title="说明">
+</Section>:null,
+setSub==='guide'?<Section title="说明">
 <VpHead title="说明" subtitle="各模块用法与注意事项"/>
 {/* 说明行图标统一 frame 宽 24：music.note 等窄图标不定宽会让该行文字左移、与其余行不对齐 */}
 <HStack alignment="top" spacing={10}>
 <Image systemName="play.rectangle" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>视频：底部「搜索」搜当前源或全源搜索，结果在「发现」；「追剧」看收藏与历史，「我的」导入源文件或链接（订阅/合集自动展开）、管源库。点剧选集播放，可换源续播。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>视频：「搜索」搜当前源或全源搜索，结果在「发现」；「追剧」看收藏，「我的」导入源、管源库。点剧选集播放，可换源续播。</Text>
 </VStack>
 </HStack>
 <HStack alignment="top" spacing={10}>
 <Image systemName="music.note" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>音乐：导入自己的 LX 音源脚本后搜索播放，不内置音源；切出音乐后点右下小唱片直达播放器，点唱片右上角 × 彻底退出播放。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>音乐：导入自己的 LX 音源后搜索播放，不内置音源；小唱片单击暂停/播放、双击进播放器，× 彻底退出。起播互斥暂停其他模块；其他软件占用音频时自动暂停、退出后恢复。</Text>
 </VStack>
 </HStack>
 <HStack alignment="top" spacing={10}>
 <Image systemName="tv" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>直播：「源」页导入直播文件或链接（m3u/txt/TVBox/节目单），「频道」按分类选台、「收藏」只看收藏频道；已导入订阅每日自动更新，也可一键更新；点频道播放，多线路自动切换。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>直播：「源」导入文件或链接，「频道」选源、选分类进频道列表，「收藏」只看收藏；订阅每日自动更新，多线路自动切换。</Text>
 </VStack>
 </HStack>
 <HStack alignment="top" spacing={10}>
 <Image systemName="externaldrive" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>网盘：「文件」粘贴分享链接打开，点视频缓存、完整缓存后本地播放；链接与视频在「收藏」，缓存在「缓存」清理。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>网盘：「文件」粘贴分享链接打开，点视频缓存后本地播放；排队缓存、再点取消、半截可续传；「收藏」「缓存」分别管理。</Text>
 </VStack>
 </HStack>
 <HStack alignment="top" spacing={10}>
 <Image systemName="link" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>源链接与源库：源站链接自动解析，可收藏、导入/导出清单；自检、去重等工具在「全部源」展开后。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>源链接自动解析，可收藏、导入/导出备份；源库工具在「全部源」展开后。</Text>
 </VStack>
 </HStack>
 <HStack alignment="top" spacing={10}>
 <Image systemName="archivebox" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>备份：「版本」页一键备份/还原源库、清单、直播源与收藏、追剧、观看/搜索历史、置顶、网盘收藏、音乐源与音乐收藏/歌单/历史，还原可选合并或覆盖；不含缓存视频、直链与密码。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>备份：设置「版本」一键备份/还原，各模块也可单独导出；还原可选合并或覆盖。备份含网盘提取码，勿公开分享；不含缓存视频与直链。</Text>
 </VStack>
 </HStack>
 <HStack alignment="top" spacing={10}>
 <Image systemName="minus.circle" foregroundStyle={VP_ACCENT} frame={{width:24}}/>
 <VStack alignment="leading" spacing={2}>
-<Text font={14} foregroundStyle={VP_PRIMARY}>手势与最小化：模块内左右滑切换子 tab，视频选源/选集页右划逐级退回（选集→选源→结果）；欢迎页下滑最小化、左滑关闭脚本，也可用右上角减号/左上角 ×；排查问题看设置「通用」页诊断日志。</Text>
+<Text font={14} foregroundStyle={VP_PRIMARY}>手势：左右滑切换子 tab，选源/选集页右划逐级退回；欢迎页下滑最小化、左滑关闭。排查看设置「通用」诊断日志。</Text>
 </VStack>
 </HStack>
-</Section>,
-]
+</Section>:null,
+]:[null,null]
  // 主导航自绘底部栏（见 WelcomeGate 注释）：无系统 TabView、无选中态，
 // 启动停在欢迎页（drawer=''），不选中任何模块，点底部栏/入口行直达模块。
 const [musicOpen,setMusicOpen]=useState(false)
 const [musicMounted,setMusicMounted]=useState(false)
-const [musicPauseSignal,setMusicPauseSignal]=useState(0)
-const [musicResumeSignal,setMusicResumeSignal]=useState(0)
 const [musicPlayerSignal,setMusicPlayerSignal]=useState(0)
 const [musicStopSignal,setMusicStopSignal]=useState(0)
 const [musicFloat,setMusicFloat]=useState<any>(null)
@@ -5657,43 +6455,61 @@ const musicCloseAtRef=useRef(0)
 // 状态都在 App 层/模块级队列，切子 tab 不丢搜索/播放/缓存。
 // drawer/各子 tab 状态声明在上方 homeTab 处（直播区 filter 渲染期即读 liveSub，
 // 声明必须在直播区之前，否则 TDZ ReferenceError 真机白屏）。
+function markTabSwitch(label:string){tabSwitchStartedAt=Date.now();tabSwitchLabel=label}
 function openDrawer(v:string,force?:boolean){
 if(drawerRef.current===v)return
+markTabSwitch('切tab·模块 '+v)
 drawerRef.current=v;setDrawer(v)
 // 点主 tab 进入后显示第一个内容子 tab，不恢复上次子 tab：
 // 视频搜索（结果不丢，点「发现」看结果；详情/播放中不打断）、直播频道、网盘文件、设置通用；
 // 音乐发现由 MusicView 在 active 变真时重置。
-if(v==='home'&&stage!=='detail'){setVideoSub('search');setHomeTab('home')}
-if(v==='live'){setLiveSub('channel');setLiveGroup('全部');setLivePage(0)
+if(v==='home'&&stage!=='detail'){
+// 悬挂的详情（加载中切模块）回视频时直达「发现」详情，不落搜索页丢选集。
+if(detailSuspendedRef.current&&(detail||busyRef.current.detail)){detailSuspendedRef.current=false;setVideoSub('discover');setHomeTab(items.length?'result':'category');setStage('detail')}
+else{if(videoSub!=='search')setVideoSub('search');if(homeTab!=='home')setHomeTab('home')}}
+if(v==='live'){if(liveSub!=='channel')setLiveSub('channel');if(liveStep!=='source')setLiveStep('source');if(liveGroup)setLiveGroup('');if(livePage)setLivePage(0)
 const sel=livePlaylistsRef.current.find(p=>p.id===liveSelId)??livePlaylistsRef.current[0]
-if(sel&&sel.epgUrl)void fetchLiveEpg(sel)
-void autoUpdateLive()}
-if(v==='pikpak')setPikSub('files')
-if(v==='settings')setSetSub('general')
-if(v==='music'){musicOpenRef.current=true;setMusicMounted(true);setMusicOpen(true)}
-pushDiag('模块抽屉已打开：'+v)
+setTimeout(()=>{if(sel&&sel.epgUrl)void fetchLiveEpg(sel);void autoUpdateLive()},300)}
+if(v==='pikpak'&&pikSub!=='files')setPikSub('files')
+if(v==='settings'){if(setSub!=='general')setSetSub('general');flushDiagUi()}
+if(v==='music'){clearMusicFloatTap();musicOpenRef.current=true;if(!musicMounted)setMusicMounted(true);if(!musicOpen)setMusicOpen(true)}
 }
 function closeDrawer(){
+markTabSwitch('切tab·返回欢迎页')
 const v=drawerRef.current
 musicCloseAtRef.current=Date.now();drawerRef.current='';setDrawer('')
 if(v==='music'){musicOpenRef.current=false;setMusicOpen(false)}
 // 「返回」回欢迎页，底部栏无选中态，再点同一模块照常直达。
-pushDiag('模块抽屉已关闭，返回欢迎页')
 }
 function openMusic(){openDrawer('music',true)}
-// 点小唱片（播放/暂停都一样）直达正在播放的大唱片播放器页，不再暂停续播分流。
+// 小唱片：单击暂停/播放、双击进大唱片播放器页（判读见
+// musicFloatTapTimerRef 注释）。单击暂停是手动暂停：清自动续播意图，
+// 其他模块停播后不擅自恢复；单击播放走手动续播信号，照常互斥赢。
 function openMusicPlayer(){openDrawer('music',true);setMusicPlayerSignal((v:number)=>v+1)}
+function resumeMusicFloat(){musicAutoResumePendingAtRef.current=0;audibleOwnerRef.current='music';pauseVideoPlayback();pauseLivePlayback();pausePikForOther('音乐续播，网盘播放已暂停');setMusicResumeSignal((v:number)=>v+1)}
+function pauseMusicFloat(){cancelMusicAutoResume();musicAutoResumeRef.current=false;musicAutoResumePendingAtRef.current=0;setMusicPauseSignal((v:number)=>v+1)}
+function clearMusicFloatTap(){if(musicFloatTapTimerRef.current){clearTimeout(musicFloatTapTimerRef.current);musicFloatTapTimerRef.current=null}}
+function tapMusicFloat(){
+if(musicFloatTapTimerRef.current){clearMusicFloatTap();openMusicPlayer();return}
+musicFloatTapTimerRef.current=setTimeout(()=>{musicFloatTapTimerRef.current=null;if(musicPlayingRef.current)pauseMusicFloat();else resumeMusicFloat()},320)
+}
 function closeMusic(){closeDrawer()}
 // 内部跳转（分类出结果、搜索完成、空状态去搜索、测试出分类）只改 homeTab 时，
 // 视频子 tab 选中同步跟上（分类与结果都归「发现」、搜索表单归「搜索」），在「我的」时不被后台结果拽走。
 // 子 tab 本身是统一底部栏按钮直达（见下方 onSelect），不再轮询系统 TabView 选中。
+useEffect(()=>{if(tabSwitchStartedAt){diagTiming(tabSwitchLabel,tabSwitchStartedAt);tabSwitchStartedAt=0}},[drawer,videoSub,liveSub,pikSub,setSub])
 useEffect(()=>{if(drawerRef.current!=='home'||videoSub==='mine')return
 const want=(homeTab==='category'||homeTab==='result')?'discover':(homeTab==='follow'||homeTab==='history'?'follow':'search')
 if(want!==videoSub)setVideoSub(want)},[videoSub,homeTab])
-useEffect(()=>{if(playing||livePlaying)setMusicPauseSignal((v:number)=>v+1)},[playing,livePlaying])
+// 视频/直播起播暂停音乐并暂停网盘（此前只暂停音乐，网盘独立播放器
+// 继续出声叠音）；网盘起播/续播在 onPlaybackState/onAudibleState 反向
+// 暂停视频/直播与音乐，四路互斥对称。原生续播由状态回调+tick 仲裁。
+useEffect(()=>{if(playing){audibleOwnerRef.current='video';videoStartedAtRef.current=Date.now();videoHeardRef.current=false;pauseLivePlayback();pauseMusicForOther();pausePikForOther('视频起播，网盘播放已暂停')}else scheduleMusicAutoResume()},[playing])
+useEffect(()=>{if(livePlaying){audibleOwnerRef.current='live';liveStartedAtRef.current=Date.now();liveHeardRef.current=false;pauseVideoPlayback();pauseMusicForOther();pausePikForOther('直播起播，网盘播放已暂停')}else scheduleMusicAutoResume()},[livePlaying])
  // 返回结果列表（详情清空）时恢复被暂停的搜索。
-useEffect(()=>{if(!detail)resumeSearch()},[detail])
-useEffect(()=>{if(stage!=='detail'&&!playing&&!livePlaying)resumeSearch()},[stage,playing,livePlaying])
+useEffect(()=>{if(!detail&&!busyRef.current.detail)resumeSearch()},[detail])
+// 详情加载中不恢复搜索：搜索批次与选集请求抢桥，连通源也会被堵到超时无选集。
+useEffect(()=>{if(stage!=='detail'&&!busy.detail&&!playing&&!livePlaying)resumeSearch()},[stage,busy.detail,playing,livePlaying])
 // 回顶部按钮的出现条件与小唱片避让共用这一份：必须当前就在视频抽屉的结果段，
 // 切出结果段或关抽屉后 topJump 立刻为假，小唱片回原位 bottom 90（统一底部栏上方，栏下移后同步）。
 const topJump=drawer==='home'&&homeTab==='result'&&stage==='home'&&!playing&&items.length>8
@@ -5702,9 +6518,9 @@ const topJump=drawer==='home'&&homeTab==='result'&&stage==='home'&&!playing&&ite
 // （关闭原 bordered 标题钮与最小化 plain 自绘钮并排时差异明显；bordered 内层背景还是胶囊形，
 //  confirmationAction 是 prominent 白样式浅色下白底白图标，故两钮都 borderless 自绘：
 //  无边框外观同 plain，但按下有系统变暗反馈，32 圆框整框命中）
-const circleToolbarButton=(icon:string,action:()=>void)=><Button buttonStyle="borderless" action={action}><VStack frame={{width:32,height:32}} contentShape="rect" background={{style:"white",shape:{type:"rect",cornerRadius:999}} as any}><Image systemName={icon} foregroundStyle="#111111" frame={{width:16,height:16}}/></VStack></Button>
+const circleToolbarButton=(icon:string,label:string,action:()=>void)=><Button buttonStyle="borderless" accessibilityLabel={label} action={action}><ZStack frame={{width:44,height:44}} contentShape="rect"><VStack frame={{width:32,height:32}} background={{style:"white",shape:{type:"rect",cornerRadius:999}} as any}><Image systemName={icon} foregroundStyle="#111111" frame={{width:16,height:16}}/></VStack></ZStack></Button>
 // 关闭/最小化只在根层 overlay 渲染一对：各页 toolbar 会被宿主合并（常驻隐藏层+当前页），真机出现各两个。
-const closeOverlay=<VStack padding={{horizontal:16,top:8}}><HStack>{circleToolbarButton('xmark',closeScript)}<Spacer/>{circleToolbarButton('minus',minimizeScript)}</HStack><Spacer/></VStack>
+const closeOverlay=<VStack padding={{horizontal:16,top:8}}><HStack>{circleToolbarButton('xmark','关闭脚本',closeScript)}<Spacer/>{circleToolbarButton('minus','最小化脚本',minimizeScript)}</HStack><Spacer/></VStack>
  // 视频导航只用底部子 tab，不再保留五段左右滑屏：滑屏改 homeTab 会与子 tab 选中脱节。
  // 小窗保活视图只创建一次：App 每次搜索进度都会重渲染，
  // 在活着的小窗底下重建源视图会把小窗打掉（SideInstaller 真机踩过）。
@@ -5714,14 +6530,14 @@ const keeperPipView=keeperPipViewRef.current
 const videoDialog={
       // 一个 List 只能挂一个 confirmationDialog：导入 / 删一个 / 全删 / 清重复共用它，
       // 由 delTarget、delAll、delDup 决定这次是哪一个（Scripting 没有多弹窗叠加）。
-title:shareConfirm?'分享全部源':(delBad?'清理坏源':(delDup?'清理重复源':(delAll?'彻底删除全部源':'彻底删除源'))),
-isPresented:delTarget!==null||delAll||delDup||delBad||shareConfirm,
-onChanged:(v:boolean)=>{if(!v){setDelTarget(null);setDelAll(false);setDelDup(false);setDelBad(false);setShareConfirm(false)}},
-actions:shareConfirm?
+title:videoBackupConfirm?'导出视频备份':(delBad?'清理坏源':(delDup?'清理重复源':(delAll?'彻底删除全部源':'彻底删除源'))),
+isPresented:delTarget!==null||delAll||delDup||delBad||videoBackupConfirm,
+onChanged:(v:boolean)=>{if(!v){setDelTarget(null);setDelAll(false);setDelDup(false);setDelBad(false);setVideoBackupConfirm(false)}},
+actions:videoBackupConfirm?
 <VStack spacing={8}>
-<Text font="caption">{'将分享源库全部 '+String(shareCount)+' 个源（含源站地址与脚本正文），拿到文件的人都能导入。确认分享？'}</Text>
-<Button title="确认分享" buttonStyle="borderedProminent" action={()=>{setShareConfirm(false);void task('lib',shareLibrary)}}/>
-<Button title="取消" buttonStyle="bordered" action={()=>{sharePendingRef.current=null;setShareConfirm(false)}}/>
+<Text font="caption">{'将导出视频备份：源库全部 '+String(videoBackupCount)+' 个源（含源站地址与脚本正文），拿到文件的人都能导入。确认导出？'}</Text>
+<Button title="确认导出" buttonStyle="borderedProminent" action={()=>{setVideoBackupConfirm(false);void task('lib',exportVideoBackup)}}/>
+<Button title="取消" buttonStyle="bordered" action={()=>{videoBackupPendingRef.current=null;setVideoBackupConfirm(false)}}/>
 </VStack>
 :delBad?
 <VStack spacing={8}>
@@ -5758,7 +6574,7 @@ const t=delTarget;setDelTarget(null);if(t)void task('lib',()=>purgeSource(t))
 }
 const restoreDialog={title:'一键还原',isPresented:restoreConfirm,onChanged:(v:boolean)=>{if(!v){setRestoreConfirm(false);restorePendingRef.current=null}},actions:
 <VStack spacing={8}>
-<Text font="caption">{restoreInfo+'。合并还原保留现有数据只补新增；覆盖还原先清空现有源库/清单/直播/追剧/历史/网盘收藏/音乐数据再写入。建议先点「一键备份」留一份当前数据再还原。'}</Text>
+<Text font="caption">{restoreInfo+'。合并还原保留现有数据只补新增；覆盖还原先清空现有源库/清单/直播/追剧/历史/网盘收藏/音乐数据再写入。备份含网盘分享提取码，请勿公开分享。建议先点「一键备份」留一份当前数据再还原。'}</Text>
 <Button title="合并还原" buttonStyle="borderedProminent" action={()=>{setRestoreConfirm(false);void task('lib',()=>applyRestore('merge'))}}/>
 <Button title="覆盖还原" buttonStyle="bordered" role="destructive" action={()=>{setRestoreConfirm(false);void task('lib',()=>applyRestore('overwrite'))}}/>
 <Button title="取消" buttonStyle="bordered" action={()=>{restorePendingRef.current=null;setRestoreConfirm(false)}}/>
@@ -5784,12 +6600,12 @@ const mainBar=<VpBottomBar items={WELCOME_MODULES} selected="" onSelect={(v:stri
 // 手势挂根层 ZStack（见 return）：挂欢迎页 VStack 时内层 NavigationStack/List
 // 滚动手势会抢走拖拽，最小化还原后尤其明显（真机左滑关闭失效）；根层同时手势
 // 覆盖整屏且不随欢迎页重挂丢失。
-const welcomePage=<VStack key={'welcome'+String(resumeEpoch)} spacing={0} alignment="center" ignoresSafeArea={{regions:'keyboard',edges:'bottom'}}><NavigationStack><WelcomeGate onOpenModule={(v:string)=>openDrawer(v,true)}/></NavigationStack><Spacer/>{mainBar}</VStack>
+const welcomePage=drawer===''?<VStack key={'welcome'+String(resumeEpoch)} spacing={0} alignment="center" ignoresSafeArea={{regions:'keyboard',edges:'bottom'}}><NavigationStack><WelcomeGate onOpenModule={(v:string)=>openDrawer(v,true)}/></NavigationStack><Spacer/>{mainBar}</VStack>:null
 const videoContent=stage==='detail'?detailView:(videoSub==='mine'?libView:browseView)
 const liveContent=liveSub==='source'?[liveView[0],liveView[1]]:[liveView[0],liveView[2]]
 const setContent=setSub==='version'?aboutView[0]:(setSub==='guide'?aboutView[1]:diagView)
 // 各模块内容页：同一元素复用到每个子 Tab，状态都在 App 层，切换子 tab 不丢搜索/播放/缓存队列。
-const videoPage=<NavigationStack><ZStack alignment="bottomTrailing">
+const videoPage=(drawer==='home'||playing||busy.play)?<NavigationStack><ZStack alignment="bottomTrailing">
 <List key={'vpList'+String(listEpoch)} navigationTitle="视频" navigationBarTitleDisplayMode="inline" confirmationDialog={videoDialog}>
 {playingView}
 {videoContent}
@@ -5797,40 +6613,47 @@ const videoPage=<NavigationStack><ZStack alignment="bottomTrailing">
 {topJump?<VStack alignment="trailing" padding={{bottom:16,trailing:16}}>
 <Button title="回顶部" buttonStyle="bordered" controlSize="small" action={()=>jumpTop()}/>
 </VStack>:null}
-</ZStack></NavigationStack>
-const liveDrawerPage=<NavigationStack><List navigationTitle="直播" navigationBarTitleDisplayMode="inline">
+</ZStack></NavigationStack>:null
+const liveDrawerPage=(drawer==='live'||livePlaying||busy.play)?<NavigationStack><List navigationTitle="直播" navigationBarTitleDisplayMode="inline">
 {liveContent}
-</List></NavigationStack>
+</List></NavigationStack>:null
 const pikPage=(section:string)=><NavigationStack><List navigationTitle="网盘" navigationBarTitleDisplayMode="inline">
-<PikPakView key={'pik'+String(pikEpoch)} diag={pushDiag} section={section} onOpenResult={()=>setPikSub('files')} onExitResult={(origin:string)=>setPikSub(origin==='favs'?'favs':'files')} keeperStart={()=>{void keeperStart()}} keeperStop={()=>{void keeperStop()}}/>
+<PikPakView key={'pik'+String(pikEpoch)} diag={pushDiag} section={section} onExportBackup={()=>void task('lib',()=>exportModuleBackup('pikpak'))} keeperStart={()=>{void keeperStart()}} keeperStop={()=>{void keeperStop()}} pauseSignal={pikPauseSignal} onPlaybackState={handlePikPlaybackState} onAudibleState={handlePikAudibleState}/>
 </List></NavigationStack>
-const setDrawerPage=<NavigationStack><List navigationTitle="设置" navigationBarTitleDisplayMode="inline" confirmationDialog={restoreDialog}>
+const setDrawerPage=drawer==='settings'?<NavigationStack><List navigationTitle="设置" navigationBarTitleDisplayMode="inline" confirmationDialog={restoreDialog}>
 {setContent}
-</List></NavigationStack>
+</List></NavigationStack>:null
 return <ZStack alignment="bottomTrailing" ignoresSafeArea={{regions:'keyboard',edges:'bottom'}} simultaneousGesture={drawer===''?vpWelcomeSwipe(welcomeSwipeDown,welcomeSwipeLeft):undefined}>
-{musicMounted?<ZStack frame={musicOpen?undefined:{width:1,height:1}} opacity={musicOpen?1:0.01}><MusicView diag={pushDiag} onBack={closeMusic} pauseSignal={musicPauseSignal} resumeSignal={musicResumeSignal} playerSignal={musicPlayerSignal} stopSignal={musicStopSignal} active={musicOpen} sourcesSignal={musicSourcesEpoch} onPlaybackState={setMusicFloat}/></ZStack>:null}
-{drawer===''?welcomePage:null}
-{drawer==='home'?drawerPage(videoPage,[BACK_ITEM,{value:'search',title:'搜索',icon:'magnifyingglass'},{value:'discover',title:'发现',icon:'safari'},{value:'follow',title:'追剧',icon:'heart'},{value:'mine',title:'我的',icon:'person'}],videoSub,(v:string)=>{
-if(v==='back')closeDrawer();else if(stage==='detail'){return}else{setVideoSub(v)
+<ZStack key="vpSlotMusic" frame={musicOpen?undefined:{width:1,height:1}} opacity={musicOpen?1:0.01}>{musicMounted?<MusicView diag={pushDiag} onExportBackup={()=>void task('lib',()=>exportModuleBackup('music'))} onBack={closeMusic} pauseSignal={musicPauseSignal} resumeSignal={musicResumeSignal} autoResumeSignal={musicAutoResumeSignal} playerSignal={musicPlayerSignal} stopSignal={musicStopSignal} active={musicOpen} sourcesSignal={musicSourcesEpoch} onPlaybackState={handleMusicPlaybackState}/>:null}</ZStack>
+<ZStack key="vpSlotWelcome" frame={drawer===''?undefined:{width:1,height:1}} opacity={drawer===''?1:0.01}>{drawer===''?welcomePage:null}</ZStack>
+<ZStack key="vpSlotVideo" frame={drawer==='home'?undefined:{width:1,height:1}} opacity={drawer==='home'?1:0.01}>{(drawer==='home'||playing||busy.play)?drawerPage(videoPage,[BACK_ITEM,{value:'search',title:'搜索',icon:'magnifyingglass'},{value:'discover',title:'发现',icon:'safari'},{value:'follow',title:'追剧',icon:'heart'},{value:'mine',title:'我的',icon:'person'}],videoSub,(v:string)=>{
+if(v==='back')closeDrawer();else{markTabSwitch('切tab·视频 '+v)
+// 播放/详情不锁子 tab：切走只离开详情内容，播放器留顶部继续播，
+// 点播放器「选集」可回选集；详情/选集数据保留不重取。
+// 例外：点「发现」本身就是回详情（加载选集时切走再回来），不退出详情；
+// 切到别的子 tab 记悬挂，回「发现」恢复详情而非结果页。
+if(stage==='detail'&&v!=='discover'){detailSuspendedRef.current=true;setStage('home');setHistory([]);setEpFocus(false);setSwOpen(false)}
+else if(v==='discover'&&detailSuspendedRef.current&&(detail||busyRef.current.detail)){detailSuspendedRef.current=false;setStage('detail')}
+setVideoSub(v)
 if(v==='discover')setHomeTab(items.length?'result':'category')
 else if(v==='search')setHomeTab('home')
-else if(v==='follow')setHomeTab('follow')}},stage!=='detail',stage==='detail'?vpRightSwipe(()=>{if(detailSwipeRef.current)detailSwipeRef.current()}):undefined):null}
-{drawer==='live'?drawerPage(liveDrawerPage,[BACK_ITEM,{value:'channel',title:'频道',icon:'tv'},{value:'fav',title:'收藏',icon:'star'},{value:'source',title:'源',icon:'list.bullet'}],liveSub,(v:string)=>{
-if(v==='back')closeDrawer();else{setLiveSub(v)
-setLivePage(0)
-if(v==='channel')setLiveGroup('全部')}}):null}
-{drawer==='pikpak'?drawerPage(pikPage(pikSub),[BACK_ITEM,{value:'files',title:'文件',icon:'folder'},{value:'favs',title:'收藏',icon:'star'},{value:'cache',title:'缓存',icon:'internaldrive'}],pikSub,(v:string)=>{if(v==='back')closeDrawer();else setPikSub(v)}):null}
-{drawer==='settings'?drawerPage(setDrawerPage,[BACK_ITEM,{value:'general',title:'通用',icon:'gearshape'},{value:'version',title:'版本',icon:'info.circle'},{value:'guide',title:'说明',icon:'book'}],setSub,(v:string)=>{if(v==='back')closeDrawer();else setSetSub(v)}):null}
-{/* 小唱片浮标：音乐抽屉外常驻，播放/暂停点击都进大唱片播放器页；回顶部出现时上移避让 */}
-{drawer!=='music'&&musicFloat?<MusicFloatButton key={'musicFloat'+String(topJump?154:90)} img={musicFloat.img} playing={musicFloat.playing?true:false} bottom={topJump?154:90} action={openMusicPlayer} onClose={()=>{setMusicFloat(null);setMusicStopSignal((v:number)=>v+1)}}/>:null}
-{keeperPipView}
-{closeOverlay}
+else if(v==='follow')setHomeTab('follow')}},true,stage==='detail'&&!playing?vpRightSwipe(()=>{if(detailSwipeRef.current)detailSwipeRef.current()}):undefined):null}</ZStack>
+<ZStack key="vpSlotLive" frame={drawer==='live'?undefined:{width:1,height:1}} opacity={drawer==='live'?1:0.01}>{(drawer==='live'||livePlaying||busy.play)?drawerPage(liveDrawerPage,[BACK_ITEM,{value:'channel',title:'频道',icon:'tv'},{value:'fav',title:'收藏',icon:'star'},{value:'source',title:'源',icon:'list.bullet'}],liveSub,(v:string)=>{
+if(v==='back')closeDrawer();else{markTabSwitch('切tab·直播 '+v);if(v!==liveSub)setLiveSub(v)
+if(livePage)setLivePage(0)
+if(v==='channel'){if(liveStep!=='source')setLiveStep('source');if(liveGroup)setLiveGroup('')}}}):null}</ZStack>
+<ZStack key="vpSlotPik" frame={drawer==='pikpak'?undefined:{width:1,height:1}} opacity={drawer==='pikpak'?1:0.01}>{(drawer==='pikpak'||pikPlaying)?drawerPage(pikPage(pikSub),[BACK_ITEM,{value:'files',title:'文件',icon:'folder'},{value:'favs',title:'收藏',icon:'star'},{value:'cache',title:'缓存',icon:'internaldrive'}],pikSub,(v:string)=>{if(v==='back')closeDrawer();else{markTabSwitch('切tab·网盘 '+v);setPikSub(v)}}):null}</ZStack>
+<ZStack key="vpSlotSettings" frame={drawer==='settings'?undefined:{width:1,height:1}} opacity={drawer==='settings'?1:0.01}>{drawer==='settings'?drawerPage(setDrawerPage,[BACK_ITEM,{value:'general',title:'通用',icon:'gearshape'},{value:'version',title:'版本',icon:'info.circle'},{value:'guide',title:'说明',icon:'book'}],setSub,(v:string)=>{if(v==='back')closeDrawer();else{markTabSwitch('切tab·设置 '+v);setSetSub(v)}}):null}</ZStack>
+{/* 小唱片浮标：音乐抽屉外常驻，单击暂停/播放、双击进播放器页；回顶部出现时上移避让。key 带播放态防宿主保留旧 action 闭包。 */}
+<ZStack key="vpSlotFloat">{drawer!=='music'&&musicFloat?<MusicFloatButton key={'musicFloat'+String(topJump?154:90)+(musicFloat.playing?'p':'s')} img={musicFloat.img} playing={musicFloat.playing?true:false} bottom={topJump?154:90} action={tapMusicFloat} onClose={()=>{clearMusicFloatTap();setMusicFloat(null);setMusicStopSignal((v:number)=>v+1)}}/>:null}</ZStack>
+<ZStack key="vpSlotKeeper">{keeperPipView}</ZStack>
+<ZStack key="vpSlotClose">{closeOverlay}</ZStack>
 </ZStack>
 }
 async function run(){if(scriptPresenting)return;scriptPresenting=true;try{
  // modalPresentationStyle 默认 pageSheet（半屏，下滑直接退出脚本）；
  // 改成 fullScreen 全屏进入主界面，下滑不再误退出。
 await Navigation.present({element:<App/>,modalPresentationStyle:'fullScreen'})
-}finally{if(!scriptMinimized)Script.exit();scriptPresenting=false}}void run()
+}finally{try{if(!scriptMinimized){try{runVpShutdown()}catch(e){}stopKeeperForExit();try{Script.exit()}catch(e){}}}finally{scriptPresenting=false}}}void run()
 // 最小化后再次点开脚本：恢复呈现，不重复挂载监听
 try{(Script as any).onResume(()=>{if(scriptMinimized&&!scriptPresenting){scriptMinimized=false;scriptResumeEpoch++;scriptResumeListeners.forEach(fn=>{try{fn()}catch(e){}});void run()}})}catch(e){}

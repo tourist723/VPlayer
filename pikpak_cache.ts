@@ -150,6 +150,17 @@ if (!(duration > 0)) duration = tracks.reduce((m, t) => Math.max(m, t.duration |
 const codecs = tracks.map((t) => t.codec).filter(Boolean);
 return { duration, tracks, codecs, hasMoov, hasFtyp };
 }
+// 时长截断判定：实际时长明显短于原文件（<80% 且差 >5 秒）即半成品。
+// 转封装产物、已登记完整条目都用同一口径，避免半截 TS 封装后冒充完成。
+export function durationTruncated(actualDuration: number,
+expectedDuration: number): boolean {
+const actual = Number(actualDuration) || 0;
+let expected = Number(expectedDuration) || 0;
+if (expected > 21600 && actual > 0 &&
+Math.abs(expected / 1000 - actual) < expected / 5000) expected /= 1000;
+return expected > 0 && actual > 0 && actual < expected * 0.8 &&
+expected - actual > 5;
+}
 export function judgeMp4(info: { duration: number; tracks: Mp4Track[]; codecs: string[] },
 expectedDuration = 0): ProbeVerdict {
 const base = { container: "mp4", duration: info.duration, codecs: info.codecs, tracks: info.tracks };
@@ -163,7 +174,7 @@ if (known.length && known.every((x) => x === false))
 return { ...base, ok: false, codecUnsupported: true, reason: "视频编码系统播放器不支持：" + videos.map((t) => t.codec).join("/") };
 let exp = Number(expectedDuration) || 0;
 if (exp > 21600 && info.duration > 0 && Math.abs(exp / 1000 - info.duration) < exp / 5000) exp /= 1000;
-if (exp > 0 && info.duration > 0 && info.duration < exp * 0.8 && exp - info.duration > 5)
+if (durationTruncated(info.duration, exp))
 return { ...base, ok: false, preview: true, reason: "疑似预览截断：缓存时长 " + Math.round(info.duration) + " 秒，原文件约 " + Math.round(exp) + " 秒" };
 return { ...base, ok: true, reason: "" };
 }
@@ -221,6 +232,62 @@ return quality || "origin";
 export function baseCacheKey(key: string): string {
 const i = String(key || "").indexOf("#");
 return i >= 0 ? String(key).slice(0, i) : String(key || "");
+}
+// 同一视频多链条目里挑展示/播放代表：完整优先，其次最近登记、
+// 再其次已下字节多。文件列表一次建表复用，不逐行重读全索引。
+function betterCacheEntry(a: PikPakCacheEntry,
+b: PikPakCacheEntry): PikPakCacheEntry {
+if (a.complete !== b.complete) return a.complete ? a : b;
+if ((a.at || 0) !== (b.at || 0)) return (a.at || 0) > (b.at || 0) ? a : b;
+return (a.size || 0) >= (b.size || 0) ? a : b;
+}
+export function bestCacheEntryByBaseKey(list: PikPakCacheEntry[]):
+Record<string, PikPakCacheEntry> {
+const out: Record<string, PikPakCacheEntry> = {};
+for (const e of list || []) {
+const base = baseCacheKey(e.key);
+if (!base) continue;
+out[base] = out[base] ? betterCacheEntry(out[base], e) : e;
+}
+return out;
+}
+// 跨分享完整缓存命中：fileId 全局唯一，同一文件经另一分享打开时
+// 已有完整缓存直接播，不重复下载。只认完整条目——半截是另一条链
+// 的文件，拿来续传会串文件；条目 fileId 缺失时退回 key 后段比对。
+export function findCompleteCacheByFileId(list: PikPakCacheEntry[],
+fileId: string): PikPakCacheEntry | null {
+const fid = String(fileId || "");
+if (!fid) return null;
+let best: PikPakCacheEntry | null = null;
+for (const e of list || []) {
+if (!e.complete || !e.path) continue;
+const entryFid = e.fileId || baseCacheKey(e.key).split("/")[1] || "";
+if (entryFid !== fid) continue;
+best = best ? betterCacheEntry(best, e) : e;
+}
+return best;
+}
+export function completeCacheByFileId(list: PikPakCacheEntry[]):
+Record<string, PikPakCacheEntry> {
+const out: Record<string, PikPakCacheEntry> = {};
+for (const e of list || []) {
+if (!e.complete || !e.path) continue;
+const fid = e.fileId || baseCacheKey(e.key).split("/")[1] || "";
+if (!fid) continue;
+out[fid] = out[fid] ? betterCacheEntry(out[fid], e) : e;
+}
+return out;
+}
+// 缓存列表行序：进行中（排队/下载）永远置顶且不受窗口预算截断，
+// 否则完整缓存超过一窗时正在下载的任务被藏到「显示更多」后面，
+// 用户看不到进度也点不到取消；其余任务次之，完整/半截按原序。
+export function orderCacheTasksActiveFirst<T extends { status: string }>(
+tasks: T[]): T[] {
+const active = (tasks || []).filter(
+(t) => t.status === "queued" || t.status === "running");
+const rest = (tasks || []).filter(
+(t) => t.status !== "queued" && t.status !== "running");
+return active.concat(rest);
 }
 // 删除一个视频要删它全部链条目（原画/各转码档各一份文件+封面）：
 // 只删点中的那条链，其余链文件会留在缓存文件夹里“莫名出现”。
@@ -280,8 +347,50 @@ return /\.(remux\.mp4|seekfix\.mp4|samples\.tmp|cover\.jpg)$/i.test(base);
 // 孤儿清理计划：目录里形态属本脚本、且不被索引引用、也不在
 // 保护名单（正在下载/校验/抽帧）里的文件。引用与保护都按兄弟
 // 整组展开：索引登记 TS 源时，它的 remux 产物不算孤儿，反之亦然。
+// 删除/保护候选 key：未完成任务取消后半截可能还没登记索引，
+// 只按索引删必然残留。落盘名由链 key 摘要决定，故按 base 展开
+// 全部可能链（原画/转码/旧版/常见清晰度档）反推摘要定位文件。
+export function cacheCandidateKeys(baseKeys: string[],
+chain = "", chainLabel = ""): string[] {
+const out: string[] = [];
+const add = (k: string) => { if (k && out.indexOf(k) < 0) out.push(k); };
+const height = Number(String(chainLabel || "").replace(/[^0-9]/g, "")) || 0;
+for (const raw of baseKeys || []) {
+const base = baseCacheKey(raw);
+if (!base) continue;
+add(base);
+for (const id of ["origin", "transcoded", "legacy",
+"t144p", "t240p", "t360p", "t480p", "t540p", "t720p",
+"t1080p", "t1440p", "t2160p"]) add(base + "#" + id);
+if (chain) add(base + "#" + chainIdFor(chain, height));
+}
+return out;
+}
+export function cacheKeyDigestPrefixes(keys: string[]): string[] {
+const out: string[] = [];
+for (const k of keys || []) {
+const d = md5Hex(k).slice(0, 24);
+if (out.indexOf(d) < 0) out.push(d);
+}
+return out;
+}
+// 按候选 key 摘要计划删除目录文件：只认本脚本形态且摘要命中，
+// 保留名单（其它条目仍引用）不删。封面/兄弟后缀同摘要一并带走。
+export function planDerivedCacheFiles(fileNames: string[],
+candidateKeys: string[], keepNames: string[]): string[] {
+const prefixes = cacheKeyDigestPrefixes(candidateKeys);
+const keep = new Set((keepNames || []).map(cacheBaseName));
+const out: string[] = [];
+for (const name of fileNames || []) {
+const base = cacheBaseName(name);
+if (!base || keep.has(base) || out.indexOf(base) >= 0) continue;
+if (!isCacheOwnedFileName(base)) continue;
+if (prefixes.some((d) => base.indexOf(d + ".") === 0)) out.push(base);
+}
+return out;
+}
 export function planOrphanCacheFiles(fileNames: string[], referencedNames: string[],
-protectedNames: string[]): string[] {
+protectedNames: string[], protectedPrefixes: string[] = []): string[] {
 const keep = new Set<string>();
 for (const name of (referencedNames || []).concat(protectedNames || [])) {
 const base = cacheBaseName(name);
@@ -294,7 +403,9 @@ for (const name of fileNames || []) {
 const base = cacheBaseName(name);
 if (!base || seen.has(base)) continue;
 seen.add(base);
-if (isCacheOwnedFileName(base) && !keep.has(base)) out.push(base);
+if (isCacheOwnedFileName(base) && !keep.has(base) &&
+!(protectedPrefixes || []).some((d) => d && base.indexOf(d + ".") === 0))
+out.push(base);
 }
 return out;
 }
@@ -372,6 +483,33 @@ const actual = Math.max(0, Number(actualSize) || 0);
 const expected = Number(expectedSize) || 0;
 if (expected > 0 && actual >= expected) return -1; // 已达/超预期：先校验，别再发 Range
 return actual;
+}
+// 下载收尾门：只有实际落盘与权威总大小相等才许校验/转封装/登记完成。
+// 总大小未知时，续传（已有半截）绝不凭流结束就判完成——服务端短读、
+// 关闭脚本后重载都曾让半截 TS 直接进封装；全新下载流结束可进校验，
+// 再由封装产物时长与原时长对照兜底。
+export type CacheFinishGate = "finish" | "resume" | "unknown-total" | "oversize";
+export function planCacheFinish(actualSize: number, totalSize: number,
+resumedBytes: number): CacheFinishGate {
+const actual = Math.max(0, Number(actualSize) || 0);
+const total = Math.max(0, Number(totalSize) || 0);
+if (total > 0) {
+if (actual === total) return "finish";
+return actual < total ? "resume" : "oversize";
+}
+return (Number(resumedBytes) || 0) > 0 ? "unknown-total" : "finish";
+}
+// 已登记完整的封装半成品识别：转封装产物时长明显短于原文件，
+// 或非封装条目大小与预期不符。旧版曾把半截 TS 封装登记完成，
+// 对账时认出来降级重做，不再显示完成却播不了。
+export function isSuspectCompleteCacheEntry(entry: PikPakCacheEntry,
+originalDuration: number): boolean {
+if (!entry || !entry.complete) return false;
+const remuxed = entry.container === "ts-remux" ||
+entry.container === "ts-remux3" || /\.remux\.mp4$/i.test(entry.path || "");
+if (remuxed)
+return durationTruncated(entry.duration, originalDuration);
+return entry.expected > 0 && entry.size !== entry.expected;
 }
 export function plan416Recovery(actualSize: number, servedTotal: number): "verify" | "retry-actual-offset" | "restart" {
 const actual = Math.max(0, Number(actualSize) || 0);
@@ -464,24 +602,229 @@ a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
 return toHexLE(a0) + toHexLE(b0) + toHexLE(c0) + toHexLE(d0);
 }
 
+// ===== 网盘缓存状态机（第 1 期，纯逻辑可离线测试）=====
+// 阶段单向推进：排队 -> 解析 -> 下载 -> 校验 -> 转封装 -> 完成，
+// 失败/取消为终态并记原因。换链/续下允许校验回下载、下载回解析，
+// 但进度字节不无故回 0（见 monotonicCacheProgress）。
+// 代次（generation）：删除/取消/重缓存都递增，旧代次的异步回调
+// （进度、完成、失败、抽封面）一律丢弃，不写状态、不弹通知。
+export type PikPakCachePhase = "queued" | "resolving" | "downloading" |
+"verifying" | "remuxing" | "done" | "failed" | "cancelled";
+export const CACHE_PHASE_LABEL: Record<PikPakCachePhase, string> = {
+queued: "排队中", resolving: "解析中", downloading: "下载中",
+verifying: "校验中", remuxing: "转封装中", done: "已完成",
+failed: "已失败", cancelled: "已暂停",
+};
+const CACHE_PHASE_NEXT: Record<PikPakCachePhase, PikPakCachePhase[]> = {
+queued: ["queued", "resolving", "cancelled", "failed"],
+resolving: ["resolving", "queued", "downloading", "verifying", "cancelled", "failed"],
+downloading: ["downloading", "resolving", "verifying", "cancelled", "failed"],
+verifying: ["verifying", "remuxing", "downloading", "resolving", "done", "cancelled", "failed"],
+remuxing: ["remuxing", "verifying", "resolving", "downloading", "done", "cancelled", "failed"],
+done: ["done"],
+failed: ["failed"],
+cancelled: ["cancelled"],
+};
+export function isCachePhase(v: any): boolean {
+return typeof v === "string" && v in CACHE_PHASE_LABEL;
+}
+export function canTransitionCachePhase(from: PikPakCachePhase,
+to: PikPakCachePhase): boolean {
+if (!isCachePhase(from) || !isCachePhase(to)) return false;
+return CACHE_PHASE_NEXT[from].indexOf(to) >= 0;
+}
+export function isCachePhaseTerminal(phase: PikPakCachePhase): boolean {
+return phase === "done" || phase === "failed" || phase === "cancelled";
+}
+// 同一视频去重键统一：fileId 全局唯一，跨分享打开同一文件也算同一
+// 任务；无 fileId 时退回 shareId/fileId。缓存索引 key 仍是
+// shareId/fileId#链（落盘定位），与任务去重键分开，互不冒充。
+export function cacheTaskKeyFor(shareId: string, fileId: string): string {
+const fid = String(fileId || "");
+if (fid) return "file:" + fid;
+return "share:" + String(shareId || "") + "/" + fid;
+}
+// 进度字节单调不回退：重试/换直链/管理器切流式时宿主报的字节可能
+// 小于已显示值（登记虚高对齐落盘等），显示口径只进不退；真正换链
+// 从头下时由调用方显式传 reset=true 并说明原因，不在这里偷偷回 0。
+export function monotonicCacheProgress(prev: number, next: number,
+reset = false): number {
+const p = Math.max(0, Number(prev) || 0);
+const n = Math.max(0, Number(next) || 0);
+return reset ? n : Math.max(p, n);
+}
+// ---------- 缓存任务表（落盘形态，纯清洗/对账计划）----------
+// 只存可重新解析的定位（shareId/fileId/父目录/提取码）与状态，
+// 绝不存会过期的直链；url 只认分享链接形态，其余清洗掉。
+export type PikPakCacheTaskRecord = { taskId: string; baseKey: string;
+generation: number; phase: PikPakCachePhase; name: string;
+shareId: string; fileId: string; parentId: string; passCode: string;
+url: string; size: number; duration: number; thumb: string; mime: string;
+chain: string; chainLabel: string; completed: number; total: number;
+error: string; path: string; updatedAt: number; notified: boolean };
+export type PikPakCacheTaskTable = { tasks: PikPakCacheTaskRecord[];
+generations: Record<string, number> };
+function cleanTaskStr(v: any, max: number): string {
+return String(v == null ? "" : v).slice(0, max);
+}
+export function sanitizeCacheTaskRecord(raw: any): PikPakCacheTaskRecord | null {
+if (!raw || typeof raw !== "object") return null;
+const shareId = cleanTaskStr(raw.shareId, 128);
+const fileId = cleanTaskStr(raw.fileId, 128);
+const taskId = cleanTaskStr(raw.taskId, 200) || cacheTaskKeyFor(shareId, fileId);
+if (!taskId || (!shareId && !fileId)) return null;
+const url = cleanTaskStr(raw.url, 500);
+return {
+taskId,
+baseKey: cleanTaskStr(raw.baseKey, 300) ||
+(shareId + "/" + fileId),
+generation: Math.max(1, Math.floor(Number(raw.generation) || 1)),
+phase: isCachePhase(raw.phase) ? raw.phase : "cancelled",
+name: cleanTaskStr(raw.name || "未命名视频", 300),
+shareId, fileId,
+parentId: cleanTaskStr(raw.parentId, 128),
+passCode: cleanTaskStr(raw.passCode, 32),
+url: /^https?:\/\/(www\.)?mypikpak\.(com|net)\/s\//i.test(url) ? url : "",
+size: Math.max(0, Number(raw.size) || 0),
+duration: Math.max(0, Number(raw.duration) || 0),
+thumb: /^https?:\/\//.test(String(raw.thumb || "")) ?
+cleanTaskStr(raw.thumb, 2000) : "",
+mime: cleanTaskStr(raw.mime, 128),
+chain: cleanTaskStr(raw.chain, 64),
+chainLabel: cleanTaskStr(raw.chainLabel, 64),
+completed: Math.max(0, Number(raw.completed) || 0),
+total: Math.max(0, Number(raw.total) || 0),
+error: cleanTaskStr(raw.error, 300),
+path: /^\//.test(String(raw.path || "")) ? cleanTaskStr(raw.path, 1000) : "",
+updatedAt: Math.max(0, Number(raw.updatedAt) || 0),
+notified: raw.notified === true,
+};
+}
+export function sanitizeCacheTaskTable(raw: any): PikPakCacheTaskTable {
+const tasks: PikPakCacheTaskRecord[] = [];
+const byId = new Map<string, PikPakCacheTaskRecord>();
+const rawTasks = raw && Array.isArray(raw.tasks) ? raw.tasks : [];
+for (const item of rawTasks) {
+const rec = sanitizeCacheTaskRecord(item);
+if (!rec) continue;
+const prev = byId.get(rec.taskId);
+if (!prev || rec.updatedAt >= prev.updatedAt) byId.set(rec.taskId, rec);
+}
+for (const rec of byId.values()) tasks.push(rec);
+const generations: Record<string, number> = {};
+const rawGen = raw && raw.generations && typeof raw.generations === "object" ?
+raw.generations : {};
+for (const key of Object.keys(rawGen)) {
+const gen = Math.floor(Number(rawGen[key]) || 0);
+if (key && gen > 0) generations[cleanTaskStr(key, 200)] = gen;
+}
+// 任务表里的代次不低于代次表，防旧表覆盖把代次倒退、旧回调复活。
+for (const rec of tasks)
+generations[rec.taskId] = Math.max(generations[rec.taskId] || 0, rec.generation);
+// 封顶 100 时活跃任务（排队/解析/下载/校验/转封装）优先保留：
+// 落盘时全表 updatedAt 相同，只按时间截断会任意丢掉排队任务，
+// 重启后队列凭空少任务。选完再按更新时间排序，返回序不变。
+const kept = tasks.slice().sort((a, b) => {
+const aa = isCachePhaseTerminal(a.phase) ? 1 : 0;
+const bb = isCachePhaseTerminal(b.phase) ? 1 : 0;
+return aa - bb || b.updatedAt - a.updatedAt;
+}).slice(0, 100);
+kept.sort((a, b) => b.updatedAt - a.updatedAt);
+return { tasks: kept, generations };
+}
+// 启动对账计划（纯判定，宿主负责 stat/删临时文件）：
+// 完成索引说了算——已有完整条目的任务直接丢弃且不补通知；
+// 上次活跃中中断的任务恢复为已暂停待续传，completed 以磁盘
+// 实际大小为准（diskSizes 有记录时，哪怕是 0 也认磁盘）；
+// 失败/暂停原样恢复，原因保留。
+export type CacheTaskReconcileAction = { record: PikPakCacheTaskRecord;
+action: "drop-complete" | "restore-paused" | "restore-terminal";
+phase: PikPakCachePhase; completed: number; error: string;
+suspectComplete?: boolean };
+export function planCacheTaskReconcile(records: PikPakCacheTaskRecord[],
+index: PikPakCacheEntry[],
+diskSizes: Record<string, number>): CacheTaskReconcileAction[] {
+const out: CacheTaskReconcileAction[] = [];
+for (const record of records || []) {
+const entries = (index || []).filter(
+(e) => baseCacheKey(e.key) === record.baseKey);
+const complete = entries.find((e) => e.complete);
+if (complete && isSuspectCompleteCacheEntry(complete, record.duration)) {
+// 已封装半成品：源文件多半已被旧版封装后删除，断点不可用，
+// completed 记 0 重新缓存；宿主据 suspectComplete 清掉假完整条目。
+out.push({ record, action: "restore-paused", phase: "cancelled",
+completed: 0, suspectComplete: true,
+error: "已封装半成品时长不足，需重新缓存" });
+continue;
+}
+if (complete) {
+out.push({ record, action: "drop-complete", phase: "done",
+completed: complete.size || record.completed, error: "" });
+continue;
+}
+const partial = entries.slice().sort((a, b) => b.size - a.size)[0];
+const hasDisk = diskSizes && Object.prototype.hasOwnProperty.call(
+diskSizes, record.taskId);
+const completed = hasDisk ? Math.max(0, Number(diskSizes[record.taskId]) || 0) :
+partial ? Math.max(0, partial.size || 0) : record.completed;
+if (record.phase === "failed" || record.phase === "cancelled") {
+out.push({ record, action: "restore-terminal", phase: record.phase,
+completed, error: record.error });
+} else if (record.phase === "done") {
+out.push({ record, action: "restore-paused", phase: "cancelled",
+completed, error: "上次完成未登记完整索引，可续传校验" });
+} else {
+out.push({ record, action: "restore-paused", phase: "cancelled",
+completed, error: "上次在" + CACHE_PHASE_LABEL[record.phase] +
+"时中断，可续传" });
+}
+}
+return out;
+}
+
 // ===== 合并自 pikpak_queue.ts（减少根目录文件数，编译二分）=====
 // PikPak 缓存队列纯调度（不依赖宿主，可离线测试）：多任务排队、
-// 限定并行数、单个取消、同任务去重。真正的下载由调用方注入 runner，
+// 限定并行数（网盘默认单下载，排队任务由界面层预解析）、单个
+// 取消、同任务去重、代次守卫。真正的下载由调用方注入 runner，
 // 进度写回任务对象后调 notify 刷新界面。队列实例放模块级，
 // 切 Tab / 界面重挂载都不丢任务。
 export type PikPakQueueStatus = "queued" | "running" | "done" | "failed" | "cancelled";
-export type PikPakQueueTask<T> = { id: string; payload: T; status: PikPakQueueStatus;
-error: string; token: { cancelled: boolean; cancel?: () => void } };
-export type PikPakTaskQueue<T> = { list: () => PikPakQueueTask<T>[]; activeCount: () => number;
-enqueue: (id: string, payload: T) => boolean; cancel: (id: string) => boolean;
-remove: (id: string) => void; clearFinished: () => void; notify: () => void };
+export type PikPakQueueTask<T> = { id: string; payload: T;
+status: PikPakQueueStatus; phase: PikPakCachePhase; phaseAt: number;
+generation: number; error: string;
+token: { cancelled: boolean; generation: number; cancel?: () => void } };
+export type PikPakTaskQueue<T> = { list: () => PikPakQueueTask<T>[];
+activeCount: () => number;
+enqueue: (id: string, payload: T) => boolean;
+cancel: (id: string) => boolean;
+remove: (id: string) => void; clearFinished: () => void;
+notify: () => void;
+generationOf: (id: string) => number;
+bumpGeneration: (id: string) => number;
+isCurrent: (id: string, generation: number) => boolean;
+setPhase: (id: string, generation: number, phase: PikPakCachePhase,
+error?: string) => boolean;
+restore: (id: string, payload: T, phase: PikPakCachePhase,
+generation: number, error: string) => boolean;
+generations: () => Record<string, number> };
 export function createPikPakTaskQueue<T>(opts: { maxParallel: number;
 run: (task: PikPakQueueTask<T>) => Promise<void>;
-onChange: (tasks: PikPakQueueTask<T>[]) => void }): PikPakTaskQueue<T> {
+onChange: (tasks: PikPakQueueTask<T>[]) => void;
+generations?: Record<string, number> }): PikPakTaskQueue<T> {
 const maxParallel = Math.max(1, Math.floor(opts.maxParallel) || 1);
 let tasks: PikPakQueueTask<T>[] = [];
 let running = 0;
+const genMap = new Map<string, number>();
+for (const key of Object.keys(opts.generations || {})) {
+const gen = Math.floor(Number((opts.generations || {})[key]) || 0);
+if (key && gen > 0) genMap.set(key, gen);
+}
 function emit() { opts.onChange(tasks.slice()); }
+function nextGeneration(id: string): number {
+const gen = (genMap.get(id) || 0) + 1;
+genMap.set(id, gen);
+return gen;
+}
 function pump() {
 while (running < maxParallel) {
 const next = tasks.find((t) => t.status === "queued");
@@ -492,11 +835,26 @@ emit();
 void (async () => {
 try {
 await opts.run(next);
-next.status = next.token.cancelled ? "cancelled" : "done";
+// 取消/删除已递增代次时，旧 runner 的收尾不改阶段与原因，
+// 只由队列按 token 记终态，界面通知走代次守卫另行丢弃。
+if (next.token.cancelled) {
+next.status = "cancelled";
+if (next.phase !== "cancelled") next.phase = "cancelled";
+next.phaseAt = Date.now();
+} else {
+next.status = "done";
+next.phase = "done";
+next.phaseAt = Date.now();
+}
 } catch (e) {
-if (next.token.cancelled) next.status = "cancelled";
-else {
+if (next.token.cancelled) {
+next.status = "cancelled";
+next.phase = "cancelled";
+next.phaseAt = Date.now();
+} else {
 next.status = "failed";
+next.phase = "failed";
+next.phaseAt = Date.now();
 next.error = String((e as any)?.message || e);
 }
 } finally {
@@ -512,18 +870,23 @@ list: () => tasks.slice(),
 activeCount: () =>
 tasks.filter((t) => t.status === "queued" || t.status === "running").length,
     // 同一任务已在排队/下载中返回 false，不重复入队；
-    // 已完成/失败/取消的旧任务被新任务替换（重试）。
+    // 已完成/失败/取消的旧任务被新任务替换（重缓存），代次递增，
+    // 旧任务未落地的回调（抽封面等）凭旧代次被丢弃。
 enqueue(id, payload) {
 const existing = tasks.find((t) => t.id === id);
 if (existing && (existing.status === "queued" || existing.status === "running"))
 return false;
 tasks = tasks.filter((t) => t.id !== id);
+const generation = nextGeneration(id);
 tasks.push({
 id,
 payload,
 status: "queued",
+phase: "queued",
+phaseAt: Date.now(),
+generation,
 error: "",
-token: { cancelled: false },
+token: { cancelled: false, generation },
 });
 emit();
 pump();
@@ -532,36 +895,98 @@ return true;
 cancel(id) {
 const task = tasks.find((t) => t.id === id);
 if (!task) return false;
-if (task.status === "queued") {
-task.status = "cancelled";
+if (task.status !== "queued" && task.status !== "running") return false;
+// 先递增代次再中断：中断触发的进度/完成/失败回调都属旧代次。
+nextGeneration(id);
+task.token.cancelled = true;
+task.phase = "cancelled";
+task.phaseAt = Date.now();
+if (!task.error) task.error = "已取消缓存，半截文件保留";
+if (task.status === "queued") task.status = "cancelled";
+else {
+try {
+if (task.token.cancel) task.token.cancel();
+} catch (e) {}
+}
 emit();
 return true;
-}
-if (task.status === "running") {
+},
+remove(id) {
+// 删除同样递增代次（任务不在表里也递增），旧回调永不复活。
+nextGeneration(id);
+const task = tasks.find((t) => t.id === id);
+if (task && task.status === "running") {
+// 运行中只标记取消，等收尾后由调用方再 remove 真正摘除；
+// 这里先摘会让同 id 新任务与旧任务同写一个文件。
 task.token.cancelled = true;
+task.phase = "cancelled";
+task.phaseAt = Date.now();
 try {
 if (task.token.cancel) task.token.cancel();
 } catch (e) {}
 emit();
-return true;
+return;
 }
-return false;
-},
-remove(id) {
-const task = tasks.find((t) => t.id === id);
-if (!task || task.status === "running") return;
 tasks = tasks.filter((t) => t.id !== id);
 emit();
 },
 clearFinished() {
+for (const t of tasks)
+if (t.status !== "queued" && t.status !== "running")
+nextGeneration(t.id);
 tasks = tasks.filter((t) => t.status === "queued" || t.status === "running");
 emit();
 },
 notify: emit,
+generationOf: (id) => genMap.get(id) || 0,
+bumpGeneration: (id) => nextGeneration(id),
+isCurrent: (id, generation) => {
+const task = tasks.find((t) => t.id === id);
+return !!task && task.generation === generation &&
+genMap.get(id) === generation && !task.token.cancelled;
+},
+setPhase(id, generation, phase, error) {
+const task = tasks.find((t) => t.id === id);
+if (!task || task.generation !== generation) return false;
+if (genMap.get(id) !== generation || task.token.cancelled) return false;
+if (!canTransitionCachePhase(task.phase, phase)) return false;
+task.phase = phase;
+task.phaseAt = Date.now();
+if (error != null) task.error = error;
+emit();
+return true;
+},
+    // 启动对账恢复终态任务（已暂停/失败）：不启动 runner，
+    // 代次沿用落盘值并登记进代次表，重缓存时再递增。
+restore(id, payload, phase, generation, error) {
+const existing = tasks.find((t) => t.id === id);
+// 对账期间用户已新起/完成/删除同视频任务时以新状态为准：
+// 已有任务（不论状态）不覆盖，代次已被取消/删除递增过的
+// 旧记录不复活（否则删掉的任务会在对账后又出现）。
+if (existing) return false;
+const gen = Math.max(1, Math.floor(Number(generation) || 1));
+if (gen < (genMap.get(id) || 0)) return false;
+genMap.set(id, Math.max(genMap.get(id) || 0, gen));
+const status: PikPakQueueStatus = phase === "failed" ? "failed" :
+phase === "done" ? "done" : "cancelled";
+tasks.push({
+id, payload, status,
+phase: isCachePhaseTerminal(phase) ? phase : "cancelled",
+phaseAt: Date.now(), generation: gen, error: error || "",
+token: { cancelled: status === "cancelled", generation: gen },
+});
+emit();
+return true;
+},
+generations: () => {
+const out: Record<string, number> = {};
+genMap.forEach((gen, id) => { out[id] = gen; });
+return out;
+},
 };
 }
 
-// ---- 网盘收藏纯层（原 pikpak_fav.ts，2026-12-26 编译结构回归合并）----
+// ---- 网盘收藏纯层（原 pikpak_fav.ts 合并）----
   // video 专属定位与展示信息
 // PikPak 收藏纯逻辑（不依赖宿主，可离线测试）。
 // 只收两类：分享链接收藏、单个视频收藏。单独成区，不与追剧混。
@@ -651,7 +1076,7 @@ url += (url.indexOf("?") >= 0 ? "&" : "?") + "pwd=" + encodeURIComponent(passCod
 return url;
 }
 
-// ============ 网盘分享协议层（原 pikpak.ts，2026-12-26 合并减少文件数防编译失败） ============
+// ============ 网盘分享协议层（原 pikpak.ts 合并减少文件数防编译失败） ============
 // PikPak 分享匿名解析核心（协议层，不依赖 Scripting 宿主 API，可离线测试）。
 // 协议流程参考开源实现 TeamBreakerr/gopeed-extension-pikpak（MIT）与
 // AList/OpenList 的 pikpak_share 驱动：

@@ -1,5 +1,6 @@
 // 后台保活决策纯层的离线校验：直接跑 keepalive.ts（Node 22 strip-types），不依赖 iOS。
 // 用法：node tests/check_keepalive.mjs
+import {readFileSync} from 'node:fs'
 import {normKeeperSetting, planKeeper, fallbackKeeper, BK_DENY_COOLDOWN_MS, bkDeniedUntil, isBkDenied, shouldTouchBk, shouldRestartPip, pipRestartDelayMs, keeperStatusText, nextInlineLevel, inlineFrame, isUserClose} from '../share.ts'
 
 const checks = []
@@ -105,6 +106,31 @@ check('释放时碰不碰 BackgroundKeeper：被拒走小窗一次都别碰', ()
   eq(shouldTouchBk({audioActive: true, bkMaybeOn: false}), true, '音频保活开着要停')
   eq(shouldTouchBk({audioActive: false, bkMaybeOn: true}), true, '申请超时可能迟到成功要收尾')
   eq(shouldTouchBk({audioActive: false, bkMaybeOn: false}), false, '被拒/小窗轮次不碰，免弹 TF 提示')
+})
+
+check('音乐保活共用 30 天冷却：掉签后不频繁弹 PRO 提示', () => {
+  const music = readFileSync(new URL('../music_view.tsx', import.meta.url), 'utf8')
+  const index = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
+  // 音乐侧：申请前查冷却、被拒落盘、没开过不停止、已开不重复申请。
+  eq(music.includes('isBkDenied(musicBkRejectedAt(), Date.now())'), true, '音乐申请前查冷却')
+  eq(music.includes('Storage.set("vpBkRejectedAt", Date.now())'), true, '音乐被拒落盘同一键')
+  eq(music.includes('if (!musicBkOn) return;'), true, '没开过不碰停止')
+  eq(!music.includes('if (on) await BackgroundKeeper.keepAlive();'), true, '无无条件申请旧写法')
+  // 搜索侧：申请前重读落盘冷却（音乐侧先被拒也生效），续期失败切小窗。
+  eq(index.includes("keeperBkRejectedAt=Number(Storage.get('vpBkRejectedAt')"), true, '搜索申请前重读冷却')
+  eq(index.includes('续期失败：30 天内不再申请'), true, '续期失败记冷却切小窗')
+})
+
+check('保活小窗不与视频 PiP 抢位：播放让行、关闭落闩', () => {
+  const index = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
+  const pik = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  eq(index.includes('播放让行：停保活小窗待命'), true, '起播停保活待命')
+  eq(index.includes('停播恢复保活小窗待命'), true, '停播恢复待命')
+  eq(index.includes('pipCtl.closed=true'), true, '关闭落闩防异步拉起')
+  eq(index.includes('if(pipCtl.closed||!pipCtl.want)return'), true, '关闭后保活不得再拉起')
+  eq(!index.includes('try{pipCtl.setWant(false);pipCtl.emit()}'), true, '退出不得先 setWant 掩盖 shutdown 快照')
+  eq(pik.includes('切抽屉卸载兜底'), true, '网盘卸载停播放器防孤儿小窗')
+  eq(index.includes('AppEvents') && index.includes('startPip(true)') && !index.includes('keeperSwapped'), true, '保活 layer 切后台显式 start（无自动 PiP）')
 })
 
 let failed = 0

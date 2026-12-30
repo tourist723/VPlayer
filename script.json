@@ -3,7 +3,7 @@
   "name": "VPlayer",
   "icon": "play.rectangle.on.rectangle.fill",
   "color": "#EF5038",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "runInApp": true,
   "description": "在 iPhone / iPad 的 Scripting 里运行的媒体播放工作台：视频源搜索播放、音乐、直播与网盘分享缓存；不含任何内容与真实站点源",
   "localizedDescriptions": {

@@ -1,6 +1,11 @@
 // PikPak 缓存校验短调用：Python stat + MP4 盒子走查（下载走宿主，不占 Python；
 // 这里只在下载完成后短暂调用一次，node:fs 可用时前端不会走这条）。
-import { Script, Path, fetch as scriptingFetch, AbortController as ScriptingAbortController } from 'scripting'
+import {
+Script,
+Path,
+fetch as scriptingFetch,
+AbortController as ScriptingAbortController
+} from 'scripting'
 export type Source={file:string,name:string}
 export const builtIn:Source={file:'demo.py',name:'示例源'}
 // 源文件根目录。默认是随包的 sources/，但 Scripting「覆盖安装」会整体替换脚本容器，
@@ -10,8 +15,8 @@ let SRC_ROOT=''
 export function setSourceDir(dir:string){SRC_ROOT=dir||''}
 export function srcDir(){return SRC_ROOT||Path.join(Script.directory,'sources')}
 export function sourcePath(file:string){return Path.join(srcDir(),file)}
-export type ErrKind='net'|'capability'|'source'|'protocol'|'timeout'
-const LABEL:Record<ErrKind,string>={net:'网络请求失败',capability:'源能力不足',source:'源执行出错',protocol:'桥协议异常',timeout:'执行超时'}
+export type ErrKind='net'|'capability'|'source'|'protocol'|'timeout'|'auth'
+const LABEL:Record<ErrKind,string>={net:'网络请求失败',capability:'源能力不足',source:'源执行出错',protocol:'桥协议异常',timeout:'执行超时',auth:'宿主授权失效'}
 const NET_NAMES=['URLError','HTTPError','TimeoutError','ConnectionError','ConnectionResetError','SSLError','gaierror','socket']
 const CAP_NAMES=['ModuleNotFoundError','ImportError']
 // 首次调用源（编译 .py + 首次网络请求）给 40 秒；后续复用 Spider 实例只需 15 秒。
@@ -22,7 +27,13 @@ kind:ErrKind
 constructor(kind:ErrKind,detail:string){super(LABEL[kind]+'：'+detail);this.kind=kind}
 }
 // Python 侧报错形如「异常类名: 说明」，据此把失败归到可行动的五类。
+// 宿主授权失效（覆盖导入后旧实例仍在跑）：不是源/桥协议问题，
+// 单独归类，调用方据此停搜并引导完全退出重开，不给源记失败。
+export function isHostAuthError(raw:any):boolean{
+return /no longer authorized|script execution is not authorized/i.test(String(raw?.message??raw??''))
+}
 export function classify(raw:string):ErrKind{
+if(isHostAuthError(raw))return 'auth'
  // 本地预算到点不是网络失败：它是「这批没跑完」，换出口/重跑都改变不了预算本身。
 if(/单源预算/.test(String(raw??'')))return 'timeout'
 const name=String(raw??'').split(':')[0].trim()
@@ -50,6 +61,82 @@ return {ua:c.ua??'',referer:c.referer??'',proxyUrl:c.proxyUrl??'',proxyMode:c.pr
 export function httpHeaders():{ua:string,referer:string}{
 const c=httpCfg()
 return {ua:c.ua,referer:c.referer}
+}
+// ===== Python 桥互斥 =====
+// 内嵌解释器跨调用存活且 queryParameters 是共享通道：并发 runFile 会
+// 互相覆盖 payload / 串输出，真机表现为转封装与全源搜索同期时
+// 「TS 换封装无返回」。所有宿主 Python 调用统一进串行队列，缓存
+// 校验/转封装/seek 修复优先于排队中的普通调用；队列等底层调用
+// 真正落定（不只等超时竞速），超时后迟到的旧调用不会与下一条串话。
+type HostJob={payload:string,timeoutMs:number,label:string,priority:boolean,tag?:string,
+resolve:(v:string)=>void,reject:(e:any)=>void}
+const _hostQueue:HostJob[]=[]
+let _hostBusy=false
+// 转封装/修复进行中计数：全源搜索下一批开跑前等它落定（当前批走
+// 独立子进程可跑完），避免两边抢 CPU/内存把封装拖到无返回。
+let _remuxActive=0
+export function remuxBridgeActive():boolean{return _remuxActive>0}
+async function waitRemuxIdle(maxMs:number):Promise<void>{
+const t0=Date.now()
+while(_remuxActive>0&&Date.now()-t0<maxMs)
+await new Promise(res=>setTimeout(res,250))
+}
+function pumpHostQueue():void{
+if(_hostBusy)return
+let idx=_hostQueue.findIndex(j=>j.priority)
+if(idx<0)idx=0
+const job=_hostQueue.splice(idx,1)[0]
+if(!job)return
+_hostBusy=true
+let timer:any=null
+let settled=false
+const underlying=(async()=>{
+const r:any=await Python.runFile(Path.join(Script.directory,'runtime.py'),
+{queryParameters:{payload:job.payload}})
+return String(r?.output??'')
+})()
+// 底层永不落定时队列不能永久堵死：超时后宽限 30 秒仍不落定就放行
+// 下一条（旧调用输出无 nonce 校验的普通调用靠串行，宽限已远超正常）。
+const release=()=>{
+if(settled)return
+settled=true
+if(timer!==null)clearTimeout(timer)
+_hostBusy=false
+pumpHostQueue()
+}
+const grace=setTimeout(release,job.timeoutMs+30000)
+underlying.then(out=>{clearTimeout(grace);job.resolve(out);release()},
+err=>{clearTimeout(grace);job.reject(err);release()})
+timer=setTimeout(()=>{
+job.reject(new SourceError('timeout',job.label+'超过 '+
+String(Math.round(job.timeoutMs/1000))+' 秒未返回'))
+},job.timeoutMs)
+}
+export function runHostPython(payload:string,timeoutMs:number,
+label:string,priority=false,tag?:string):Promise<string>{
+return new Promise<string>((resolve,reject)=>{
+_hostQueue.push({payload,timeoutMs:Math.max(1000,timeoutMs),label,priority,tag,resolve,reject})
+pumpHostQueue()
+})
+}
+// 作废仍在排队的同 tag job：详情超时/改点别的源后，僵尸 job 不再堵后续请求。
+// 正在运行的 job 不可抢占，只移除队列中的。
+export function cancelHostJobs(tag:string):number{
+let n=0
+for(let i=_hostQueue.length-1;i>=0;i--){
+if(_hostQueue[i].tag===tag){const j=_hostQueue.splice(i,1)[0];n++;j.reject(new SourceError('protocol','已取消排队'))}
+}
+return n
+}
+function parseBridgeResult(output:string,label:string):any{
+const line=String(output??'').split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
+if(!line)throw new SourceError('protocol',label+'无返回')
+let out:any
+try{out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))}
+catch(e){throw new SourceError('protocol',label+'结果无法解析：'+String(e))}
+if(!out||out.ok!==true)
+throw new SourceError(classify(String(out?.error??'')),String(out?.error??label+'失败'))
+return out
 }
 // 宿主原生 fetch：优先 scripting 导出的 fetch/AbortController（URLSession
 // 浏览器级 TLS 指纹）；宿主没有时回退 globalThis.fetch（离线 Node 测试靠
@@ -198,17 +285,7 @@ const native=await nativeFetchRaw({url,method:'GET',headers:{},body:null,timeout
 if(native&&native.status>=200&&native.status<400)return native.bodyText
 }catch(e){}
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'fetchUrl',args:[url],timeout:Math.round(timeoutMs/1000),http:httpCfg()})
- // 双保险：Shell 自己的 timeout 负责杀；这里再压一层 Promise 竞速，
- // 万一宿主没兑现 timeout（或命令卡在队列里），界面也不会一直转圈。
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','URL 抓取超过 '+String(Math.round(timeoutMs/1000))+' 秒')),timeoutMs)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r.output as string).split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','URL 抓取无返回：'+r.output.slice(-500))
-let out:any
-try{out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))}catch(e){throw new SourceError('protocol','结果行无法解析：'+String(e))}
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'未知错误'))
+const out=parseBridgeResult(await runHostPython(payload,timeoutMs,'URL 抓取'),'URL 抓取')
 return out.data?.text??''
 }
 // 批量抓取：一次 Python 进程内并发拉多个 URL（展开几百个订阅时逐个起进程会慢到分钟级）。
@@ -244,15 +321,7 @@ return fetchManyPython(urls,timeoutMs,concurrency)
 async function fetchManyPython(urls:string[],timeoutMs=12000,concurrency=12):Promise<Array<string|null>>{
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'fetchMany',args:[urls],timeout:Math.round(timeoutMs/1000),concurrency,http:httpCfg()})
 const TIMEOUT=Math.max(30000,urls.length*300)
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','批量抓取超过 '+String(Math.round(TIMEOUT/1000))+' 秒')),TIMEOUT)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r.output as string).split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','批量抓取无返回：'+r.output.slice(-500))
-let out:any
-try{out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))}catch(e){throw new SourceError('protocol','结果行无法解析：'+String(e))}
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'未知错误'))
+const out=parseBridgeResult(await runHostPython(payload,TIMEOUT,'批量抓取'),'批量抓取')
 const texts=out.data?.texts
 return Array.isArray(texts)?texts:[]
 }
@@ -281,7 +350,7 @@ try{return (globalThis as any).FileManager??null}catch(e){return null}
 // 调用留下的 SCRIPTING_QUERY_PARAMETERS 也带进来：真机上搜索子进程因此读到自检
 // （checked,bad,roots）或抓取（text）的 payload，整批 0 通。参数改走独立文件。
 let _reqSeq=0
-async function runViaShell(payload:string,budgetSec:number,nonce:string):Promise<{out:string}|{killed:true}|null>{
+async function runViaShell(payload:string,budgetSec:number,nonce:string):Promise<{out:string}|{killed:true}|{auth:true}|null>{
 const shell=shellApi()
 if(!shell||typeof shell.run!=='function')return null
 const script=Path.join(Script.directory,'runtime.py')
@@ -311,27 +380,53 @@ guard,
 if(r&&r.timedOut)return {killed:true}
 if(r&&(r as any).killed)return {killed:true}
 const out=String(r?.output??'')
+if(isHostAuthError(out))return {auth:true}
   // 只有真的吐出 VH_RESULT 才算这条通道可用；否则（没装 python / 导入失败）
   // 交给内嵌解释器，绝不让一次通道切换把整次搜索变成 0 条。
 return out.indexOf('VH_RESULT=')>=0?{out}:null
-}catch(e){return null}finally{
+}catch(e){return isHostAuthError(e)?{auth:true}:null}finally{
 if(timer!==null)clearTimeout(timer)
 if(reqFile){try{await fm.remove(reqFile)}catch(e){}}
 }
 }
 async function runViaHost(payload:string,budgetSec:number):Promise<string>{
 const TIMEOUT=budgetSec?Math.max(30000,Math.round(budgetSec*1000)+12000):60000
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','批量搜索超过 '+String(Math.round(TIMEOUT/1000))+' 秒')),TIMEOUT)})
-try{
-const r:any=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])
-return String(r?.output??'')
-}finally{if(timer!==null)clearTimeout(timer)}
+return runHostPython(payload,TIMEOUT,'批量搜索')
 }
 // http 可选：全源搜索第一轮直连失败后，用 {proxyMode:'proxy'} 覆盖再搜一轮。
 // live 可选：流式通道的短名。给了就让 Python 每完成一个源就把结果追加到
 // .vh_live_<live>.jsonl，前端在等待期间轮询它，先把已完成的源画出来。
+
+// 搜索前探活：用与搜索相同的通道跑一次轻量 threadStats（Shell 走
+// 请求文件，不串 payload）。成功缓存 45 秒，重复搜索不额外起进程；
+// 授权失效锁存 15 秒，期间重复点搜索立即引导退出重开，不再整批
+// 跑出 48 个「桥协议异常」。一条通道失效先换另一条重建。
+let _probeOkAt=0
+let _authAt=0
+export async function probeSearchBridge():Promise<{ok:boolean,auth:boolean,channel:Channel}>{
+const now=Date.now()
+if(now-_probeOkAt<45000)return {ok:true,auth:false,channel:_lastChan}
+if(now-_authAt<15000)return {ok:false,auth:true,channel:_lastChan}
+const nonce='probe_'+String(now)+'_'+(++_reqSeq)
+const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'threadStats',args:[],http:httpCfg(),nonce})
+if(_chan!=='host'){
+const viaShell=await runViaShell(payload,10,nonce)
+if(viaShell&&'out' in viaShell){_chan='shell';_lastChan='shell';_probeOkAt=Date.now();return {ok:true,auth:false,channel:'shell'}}
+if(!(viaShell&&'auth' in viaShell))return {ok:false,auth:false,channel:_lastChan}
+}
+try{
+const out=await runViaHost(payload,10)
+if(out.indexOf('VH_RESULT=')>=0){_chan='host';_lastChan='host';_probeOkAt=Date.now();return {ok:true,auth:false,channel:'host'}}
+}catch(e){
+if(isHostAuthError(e)){_authAt=Date.now();_probeOkAt=0;return {ok:false,auth:true,channel:_lastChan}}
+}
+ // 探活非授权失败不拦搜索：正式批次自有回退与报错口径。
+return {ok:false,auth:false,channel:_lastChan}
+}
 export async function searchMany(sourcePaths:string[],key:string,concurrency=6,http?:HttpCfg,budgetSec?:number,live?:string):Promise<Array<{ok:boolean;data?:any;error?:string}>>{
+ // 转封装进行中时下一批先让行：封装是单文件 CPU 活，与 48 源批次
+ // 同抢会把封装拖到桥无返回；当前批已在独立子进程里跑，不受影响。
+await waitRemuxIdle(190000)
  // budgetSec：这一批在 Python 侧的硬截止（秒）。给了就按它设桥超时，
  // 免得「Python 已经按预算返回了，桥还在这儿多等几十秒」。
  // nonce：每一批唯一。Python 原样带回，只有「nonce 对得上 + 有 results」才算这批的结果。
@@ -347,6 +442,7 @@ return o
 }
 const trustworthy=(o:any)=>!!o&&o.nonce===nonce&&Array.isArray(o.data?.results)
 let output=''
+let shellAuth=false
 if(_chan!=='host'){
 const viaShell=await runViaShell(payload,budgetSec??30,nonce)
 if(viaShell&&'killed' in viaShell){
@@ -355,10 +451,22 @@ if(viaShell&&'killed' in viaShell){
 _chan='shell';_lastChan='shell'
 throw new SourceError('timeout','子进程超过 '+String(budgetSec??30)+' 秒被结束')
 }
-if(viaShell&&'out' in viaShell){_chan='shell';output=viaShell.out;_lastChan='shell'}
+if(viaShell&&'auth' in viaShell)shellAuth=true
+else if(viaShell&&'out' in viaShell){_chan='shell';output=viaShell.out;_lastChan='shell'}
 else{_chan='host';_lastChan='host'}
 }
-if(_chan==='host'&&!output){output=await runViaHost(payload,budgetSec??30);_lastChan='host'}
+if(!output){
+ // 授权失效先换另一条通道重建一次：Shell 失效可能内嵌解释器还活着，
+ // 反之亦然；两条都失效才判宿主授权失效，不摊成整批源失败。
+try{output=await runViaHost(payload,budgetSec??30);_chan='host';_lastChan='host'}
+catch(e){
+if(!isHostAuthError(e))throw e
+if(shellAuth||_chan==='shell')throw new SourceError('auth','Script execution is no longer authorized')
+const viaShell=await runViaShell(payload,budgetSec??30,nonce)
+if(viaShell&&'out' in viaShell){_chan='shell';output=viaShell.out;_lastChan='shell'}
+else throw new SourceError('auth','Script execution is no longer authorized')
+}
+}
 let out=parse(output)
  // 拿回来的如果不是这批搜索的结果，**绝不能**把它摊成「每个源都失败」：
  // 本轮都栽在这里 —— 子进程读到上一次调用的 payload（自检的
@@ -376,33 +484,21 @@ throw new SourceError('protocol','批量搜索返回里没有 results（通道 '
  // 这一批的耗时构成（起线程 / 加载合计 / 最慢几个源）：真机上一批固定 10s、
  // 并发翻倍也不变，靠这几个数才能分清是加载慢、起线程慢，还是网络尾延迟。
 _lastStats=out.data?.stats??null
+_probeOkAt=Date.now();_authAt=0
 return out.data.results
 }
 // 源文件自检：让 Python 侧逐个确认「路径在白名单里 + 文件存在 + 能打开」。
 // 覆盖安装、换目录后最容易被忽略的就是这一层，报错却只显示「全部源失败」。
 export async function checkSources(paths:string[]):Promise<{checked:number,bad:Array<{path:string,reason:string}>,roots:string[]}>{
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'checkSources',args:[paths],http:httpCfg()})
-let r:any
-try{r=await Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}})}catch(e){throw new SourceError('protocol','自检失败：'+String(e))}
-const line=(r.output as string).split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','自检未返回结果：'+r.output.slice(-300))
-const out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'自检失败'))
+const out=parseBridgeResult(await runHostPython(payload,60000,'自检'),'自检')
 return out.data
 }
 // 线程盘点：解释器跨 runFile 存活，上一批的守护线程可能还卡在 socket 上。
 // 下一批建线程前先问一下还剩几个，前端据此决定等多久（iOS 的线程名额是硬上限）。
 export async function threadStats():Promise<{active:number,search:number,names:string[]}>{
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'threadStats',args:[],http:httpCfg()})
-const TIMEOUT=10000
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','线程盘点超过 10 秒')),TIMEOUT)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r.output as string).split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','线程盘点无返回：'+String(r.output??'').slice(-200))
-const out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'线程盘点失败'))
+const out=parseBridgeResult(await runHostPython(payload,10000,'线程盘点'),'线程盘点')
 return out.data
 }
 // 流式通道自检：让 Python 往指定文件写两条阶段标记就返回，不做任何搜索。
@@ -410,55 +506,56 @@ return out.data
 // ② 通了的话，之前「整批 40s 通 0」就不是写盘引起的。
 export async function liveProbe(path:string):Promise<{path?:string,written?:boolean,error?:string}>{
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:'',operation:'liveProbe',args:[],live:path,http:httpCfg()})
-const TIMEOUT=12000
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','流式自检超过 12 秒')),TIMEOUT)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r.output as string).split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','流式自检无返回：'+String(r.output??'').slice(-300))
-const out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'流式自检失败'))
+const out=parseBridgeResult(await runHostPython(payload,12000,'流式自检'),'流式自检')
 return out.data
+}
+// 缓存校验/转封装/seek 修复走独立通道：优先 Shell 子进程（与全源
+// 搜索批次同为子进程、互不串 payload，进程随任务回收），子进程不可用
+// 或授权失效时回退宿主串行队列（优先排队）。桥无返回（protocol）
+// 自动重试一次——三者都是幂等操作（产物覆盖写），重试经队列串行，
+// 不会与上一次未落定的调用并发写同一产物。子进程被超时杀掉不重试
+// 宿主，避免同一产物被两条通道同时写；调用方会认领已落盘产物。
+async function cacheBridgeOp(operation:string,args:any[],allowDir:string,
+label:string,timeoutMs:number):Promise<any>{
+const heavy=operation==='remuxTsCache'||operation==='repairMp4Seek'
+if(heavy)_remuxActive++
+try{
+const nonce=operation+'_'+String(Date.now())+'_'+(++_reqSeq)
+const payload=JSON.stringify({allowDirs:[srcDir(),allowDir],sourcePath:'',
+operation,args,http:httpCfg(),nonce})
+const viaShell=await runViaShell(payload,
+Math.max(10,Math.round(timeoutMs/1000)-10),nonce)
+if(viaShell&&'killed' in viaShell)
+throw new SourceError('timeout',label+'超时')
+if(viaShell&&'out' in viaShell){
+const out=parseBridgeResult(viaShell.out,label)
+if(out.nonce&&out.nonce!==nonce)
+throw new SourceError('protocol',label+'返回串话')
+return out.data
+}
+// 子进程不可用/授权失效：换宿主串行队列重建一次。
+for(let attempt=0;attempt<2;attempt++){
+try{
+const out=parseBridgeResult(
+await runHostPython(payload,timeoutMs,label,true),label)
+return out.data
+}catch(e){
+const kind=(e as SourceError)?.kind
+if(kind!=='protocol'||attempt>0)throw e
+await new Promise(res=>setTimeout(res,300))
+}
+}
+throw new SourceError('protocol',label+'无返回')
+}finally{if(heavy)_remuxActive--}
 }
 export async function verifyCacheFile(path:string,allowDir:string):Promise<{size:number,headHex:string,hasMoov:boolean,hasFtyp:boolean,duration?:number,codecs?:string[],tracks?:any[],container?:string}>{
-const payload=JSON.stringify({allowDirs:[srcDir(),allowDir],sourcePath:'',operation:'verifyCacheFile',args:[path],http:httpCfg()})
-const TIMEOUT=15000
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','缓存校验超时')),TIMEOUT)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r?.output??'').split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','缓存校验无返回')
-const out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'缓存校验失败'))
-return out.data
+return cacheBridgeOp('verifyCacheFile',[path],allowDir,'缓存校验',15000)
 }
 export async function remuxTsCache(path:string,allowDir:string):Promise<{ok:boolean,path?:string,size?:number,duration?:number,codecs?:string[],width?:number,height?:number,videoFrames?:number,videoDuration?:number,audioDuration?:number,error?:string}>{
-const payload=JSON.stringify({allowDirs:[srcDir(),allowDir],sourcePath:'',operation:'remuxTsCache',args:[path],http:httpCfg()})
-const TIMEOUT=180000
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','TS 换封装超时')),TIMEOUT)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r?.output??'').split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','TS 换封装无返回')
-const out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'TS 换封装失败'))
-return out.data
+return cacheBridgeOp('remuxTsCache',[path],allowDir,'TS 换封装',180000)
 }
 export async function repairMp4Seek(path:string,allowDir:string):Promise<{ok:boolean,size?:number,error?:string}>{
-const payload=JSON.stringify({allowDirs:[srcDir(),allowDir],sourcePath:'',operation:'repairMp4Seek',args:[path],http:httpCfg()})
-const TIMEOUT=180000
-let timer:any=null
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','seek 修复超时')),TIMEOUT)})
-let r:any
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-const line=(r?.output??'').split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
-if(!line)throw new SourceError('protocol','seek 修复无返回')
-const out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))
-if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'seek 修复失败'))
-return out.data
+return cacheBridgeOp('repairMp4Seek',[path],allowDir,'seek 修复',180000)
 }
 export async function call(source:Source,operation:string,args:any[]=[]):Promise<CallResult>{
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:sourcePath(source.file),operation,args,http:httpCfg()})
@@ -473,11 +570,11 @@ const t0=Date.now()
 for(let attempt=0;attempt<2;attempt++){
 const left=TIMEOUT-(Date.now()-t0)
 if(left<=1000)break
-let timer:any=null
-  // Python 侧已有 socket 超时；这里再兜一层，避免某个源把主线程拖死。
-const guard=new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new SourceError('timeout','Python 超过 '+String(Math.round(left/1000))+' 秒未返回')),left)})
-try{r=await Promise.race([Python.runFile(Path.join(Script.directory,'runtime.py'),{queryParameters:{payload}}),guard])}finally{if(timer!==null)clearTimeout(timer)}
-line=(r?.output??'').split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
+// 详情/播放是用户正等着的请求：排在已排队的搜索批次前面，
+// 否则连通源的选集会被搜索批次堵到超时、误报获取不到。
+const output=await runHostPython(payload,left,'Python',operation==='detail'||operation==='play',operation==='detail'?'detail':undefined)
+r={output}
+line=output.split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
 if(line)break
 if(Date.now()-t0>3000)break
 await new Promise(res=>setTimeout(res,200))
