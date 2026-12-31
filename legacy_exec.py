@@ -7,8 +7,6 @@ website_v2 规则；这里只为兼容更早落盘的 {zhanyuan: {...}} 文件�
 
 依赖 shims/lxml/etree.py（XPath 子集 shim）。
 """
-import json
-import os
 import re
 import urllib.parse
 import urllib.request
@@ -115,22 +113,6 @@ def _site_root(entry):
     except Exception:
         return ''
 
-
-def _is_legacy_entry(entry):
-    """判断一个 JSON 对象是否是老站源条目。"""
-    if not entry or not isinstance(entry, dict):
-        return False
-    # 有 searchurl/detailurl/api 的交给 CMS 通道
-    if entry.get('searchurl') or entry.get('detailurl') or entry.get('api'):
-        return False
-    w = _str(entry.get('websearchurl'))
-    if not w:
-        return False
-    return (
-        isinstance(entry.get('searchname'), str)
-        or isinstance(entry.get('searchid'), str)
-        or isinstance(entry.get('detaillist'), str)
-    )
 
 
 def _fetch_html(url, timeout=15, ua=None, referer=None):

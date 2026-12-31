@@ -128,7 +128,7 @@ check('流畅度审计：进度节流/派生缓存/分段门控/点星快路径'
   must(idx.includes('同步停播放器') && !idx.includes('waitPipDidStop'), '关闭仍等待小窗收窗信号')
   must(idx.includes('if(liveSel&&liveDerived.pl!==liveSel)'), '直播派生离开抽屉被清空')
   must(idx.includes('needDetail&&(!epPairsRef.current'), '选集标签离开详情被空覆盖')
-  must(idx.includes('const capsView=needLib?loadCaps():{}'), 'caps 每渲染无条件加载')
+  must(idx.includes('const capsView=needLib?loadCapsReadonly():{}'), 'caps 渲染仍逐条拷贝')
   must(idx.includes('siteTimer=setTimeout'), '源站解析无防抖')
 })
 

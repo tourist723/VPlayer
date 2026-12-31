@@ -252,18 +252,6 @@ except Exception:
     pass
 
 
-def _load_module_from_code(code_text, mod_name, filename=None):
-    """从源码文本加载模块（BOM/零宽字符容错）。"""
-    text = code_text
-    if isinstance(text, bytes):
-        text = _decode_source(text)
-    text = text.lstrip('\ufeff').strip()
-    module = types.ModuleType(mod_name)
-    if filename:
-        module.__file__ = filename
-    exec(_compile_source(text, filename or mod_name), module.__dict__)
-    return module
-
 
 def _exec_source_file(path):
     """按文件加载源模块：解码 → 编译（容错）→ exec。

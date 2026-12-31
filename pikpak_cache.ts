@@ -317,7 +317,7 @@ return { hit, keep };
 export function cacheSiblingPaths(path: string): string[] {
 let core = String(path || "");
 if (!core) return [];
-const suffixes = [".seekfix.mp4", ".samples.tmp", ".remux.mp4"];
+const suffixes = [".remux.progress", ".seekfix.mp4", ".samples.tmp", ".remux.mp4"];
 let stripped = true;
 while (stripped) {
 stripped = false;
@@ -329,7 +329,8 @@ stripped = true;
 }
 if (!core) return [String(path)];
 return [core, core + ".remux.mp4", core + ".remux.mp4.samples.tmp",
-core + ".samples.tmp", core + ".seekfix.mp4", core + ".remux.mp4.seekfix.mp4"];
+core + ".samples.tmp", core + ".seekfix.mp4", core + ".remux.mp4.seekfix.mp4",
+core + ".remux.mp4.remux.progress"];
 }
 function cacheBaseName(name: string): string {
 const parts = String(name || "").split("/");
@@ -342,7 +343,7 @@ export function isCacheOwnedFileName(name: string): boolean {
 const base = cacheBaseName(name);
 if (!base) return false;
 if (/^[0-9a-f]{24}\./.test(base)) return true;
-return /\.(remux\.mp4|seekfix\.mp4|samples\.tmp|cover\.jpg)$/i.test(base);
+return /\.(remux\.mp4|seekfix\.mp4|samples\.tmp|cover\.jpg|remux\.progress)$/i.test(base);
 }
 // 孤儿清理计划：目录里形态属本脚本、且不被索引引用、也不在
 // 保护名单（正在下载/校验/抽帧）里的文件。引用与保护都按兄弟
@@ -819,7 +820,10 @@ for (const key of Object.keys(opts.generations || {})) {
 const gen = Math.floor(Number((opts.generations || {})[key]) || 0);
 if (key && gen > 0) genMap.set(key, gen);
 }
-function emit() { opts.onChange(tasks.slice()); }
+// emit 抛错不许卡队列：onChange 是界面/落盘钩子，抛错若冒泡到
+// pump/finally 会让 running 不减、后续任务永不启动。钩子错误吞掉，
+// 任务状态本身已在表里，下一次 emit 会把最新快照再发一遍。
+function emit() { try { opts.onChange(tasks.slice()); } catch (e) {} }
 function nextGeneration(id: string): number {
 const gen = (genMap.get(id) || 0) + 1;
 genMap.set(id, gen);
@@ -860,7 +864,7 @@ next.error = String((e as any)?.message || e);
 } finally {
 running -= 1;
 emit();
-pump();
+try { pump(); } catch (e) {}
 }
 })();
 }
@@ -995,6 +999,7 @@ return out;
 export type PikPakFavType = "share" | "video";
 export type PikPakFavItem = { key: string; type: PikPakFavType; title: string; addedAt: number;
 shareId: string; parentId: string; passCode: string; url: string; fileId?: string;
+pinned?: boolean; pinnedAt?: number;
 name?: string; size?: number; thumb?: string; duration?: number; mime?: string };
 export function pikpakFavKey(item: Partial<PikPakFavItem>): string {
 if (item.type === "video")
@@ -1018,6 +1023,8 @@ shareId: cleanStr(raw.shareId, 128),
 parentId: cleanStr(raw.parentId, 128),
 passCode: cleanStr(raw.passCode, 32),
 url: cleanStr(raw.url, 500),
+pinned: raw.pinned === true,
+pinnedAt: raw.pinned === true ? cleanNum(raw.pinnedAt) : 0,
 };
 if (!item.shareId) return null;
 if (type === "share") item.thumb = cleanStr(raw.thumb, 2000);
@@ -1054,10 +1061,59 @@ return { list: [clean].concat(list || []), added: true };
 export function removePikPakFavorite(list: PikPakFavItem[], key: string): PikPakFavItem[] {
 return (list || []).filter((f) => f.key !== key);
 }
+export function togglePikPakPin(list: PikPakFavItem[], key: string, now = Date.now()): { list: PikPakFavItem[]; pinned: boolean } {
+let pinned = false;
+const next = (list || []).map((f) => {
+if (f.key !== key) return f;
+pinned = !f.pinned;
+return { ...f, pinned, pinnedAt: pinned ? now : 0 };
+});
+return { list: next, pinned };
+}
 export function groupPikPakFavorites(list: PikPakFavItem[]): { share: PikPakFavItem[]; video: PikPakFavItem[] } {
 const groups: { share: PikPakFavItem[]; video: PikPakFavItem[] } = { share: [], video: [] };
 for (const f of list || []) if (groups[f.type]) groups[f.type].push(f);
+// 置顶在组内排前（后置顶的更靠前），未置顶保持原顺序（稳定排序）。
+for (const k of ["share", "video"] as const)
+groups[k] = groups[k].map((f, i) => ({ f, i })).sort((a, b) =>
+(Number(!!b.f.pinned) - Number(!!a.f.pinned)) ||
+((b.f.pinnedAt || 0) - (a.f.pinnedAt || 0)) || (a.i - b.i)).map((x) => x.f);
 return groups;
+}
+// ---- 网盘链接层级会话缓存（纯层）----
+// 只活在本次脚本运行内存里：打开过的分享根目录/文件夹层级留一份，
+// 后退/再进入直接命中不发请求；不落盘，关脚本由界面层 shutdown
+// 清理统一清空（进程退出内存本身也释放，双保险防不清）。带 TTL 与
+// 条数上限防陈旧/膨胀，过期条目取时即删。
+export function pikpakLevelCacheKey(shareId: string, parentId: string): string {
+return String(shareId || "") + "/" + String(parentId || "");
+}
+export function createPikPakLevelCache<T>(opts?: { ttlMs?: number; maxEntries?: number }) {
+const ttlMs = (opts && opts.ttlMs) || 15 * 60 * 1000;
+const maxEntries = (opts && opts.maxEntries) || 60;
+const map = new Map<string, { value: T; at: number }>();
+return {
+get(key: string, now = Date.now()): T | null {
+const e = map.get(key);
+if (!e) return null;
+if (now - e.at > ttlMs) { map.delete(key); return null; }
+// 命中刷新 LRU 顺序（不刷新 at，TTL 仍从写入算，防永久陈旧）。
+map.delete(key); map.set(key, e);
+return e.value;
+},
+set(key: string, value: T, now = Date.now()): void {
+map.delete(key);
+map.set(key, { value, at: now });
+while (map.size > maxEntries) {
+const oldest = map.keys().next().value;
+if (oldest == null) break;
+map.delete(oldest);
+}
+},
+delete(key: string): void { map.delete(key); },
+clear(): void { map.clear(); },
+size(): number { return map.size; },
+};
 }
 // 收藏条目还原成可分享的完整链接（含提取码），长按复制用。
 // url 缺失或形态不对时按 shareId/parentId 重建；提取码以 ?pwd= 附上，
@@ -1598,4 +1654,111 @@ codecPlayable: codecKnownPlayable(dims.codec),
 });
 }
 return out;
+}
+
+// ---------- 缓存选链（纯逻辑，可离线测试） ----------
+// 原画链有单链字节上限（真机两次坐实：约 310MB 与 906MB 处精确
+// 卡死、刷新直链分段小 Range 仍 416），上限位置不固定，大文件走
+// 原画链迟早撞墙。转码链体积更小但同样可能撞限额（852p 约
+// 364MB 处真机被拒），缓存默认转码优先、撞限额换其他清晰度；
+// 大文件（>=256MB，已低于两次实测上限）更必须转码优先，原画只作
+// 转码全不可用时的最后兜底，撞限额再自动切回转码（见下）。
+// 转码链常是 MPEG-TS 伪装 mp4：容器判 AV 不支持不等于不可播，
+// 下满后 remux 成 MP4 即可播，选链时按可封装处理，不沉底/拒选。
+export const LARGE_CACHE_FILE_BYTES = 256 * 1024 * 1024;
+export function cacheCandidatePlayable(c: PlaybackCandidate): boolean {
+return !!(c && (c.avSupported || c.codecPlayable ||
+(c.quality === "transcoded" && c.container === "ts")));
+}
+export function orderCacheCandidates(
+candidates: PlaybackCandidate[], fileSize: number): PlaybackCandidate[] {
+const large = (Number(fileSize) || 0) >= LARGE_CACHE_FILE_BYTES;
+const score = (c: PlaybackCandidate): number => {
+if (c.quality === "transcoded") {
+if (c.codecPlayable) return 0;
+if (c.avSupported) return 1;
+if (c.container === "ts") return 2;
+return 9;
+}
+if (c.quality === "origin") return large ? 8 : (c.avSupported ? 3 : 10);
+return 99;
+};
+const seen = new Set<string>();
+const deduped: { c: PlaybackCandidate; i: number }[] = [];
+(candidates || []).forEach((c, i) => {
+if (!c || !c.url || c.quality === "preview") return;
+const id = chainIdFor(c.quality, c.height || 0);
+if (seen.has(id)) return;
+seen.add(id);
+deduped.push({ c, i });
+});
+deduped.sort((a, b) => score(a.c) - score(b.c) || a.i - b.i);
+return deduped.map((x) => x.c);
+}
+// 换链判定（纯逻辑）：单链限额/坏头/预览截断/编码不支持可换下一条；
+// 候选耗尽且撞单链限额时不整任务失败——原画、转码都一样（转码
+// 852p 链真机在约 364MB 处同样被拒）：重新解析一次新鲜候选，
+// 优先没试过的其他清晰度转码链，其次没试过的原画，最后同链新
+// 授权等待后从断点重试（见界面层 fresh-other）。只做一轮，
+// 防各链互踢死循环；限流不换链、断点保留口径不变。
+// 单链限额预判（纯逻辑）：真机日志坐实转码链约 364MB、原画链约
+// 906MB 处精确 416、新授权同上限。缓存前探得各候选链总大小后，
+// 全超限且无更低清晰度链时直接报错，不再久等下载到上限才失败；
+// 有未超限链则把它排到最前（低清晰度链体积小更可能整条下完），
+// 总大小未知的链不判死（预检被拒不等于限额），排在已知未超限之后。
+export const TRANSCODED_CHAIN_LIMIT_BYTES = 364066439;
+export const ORIGIN_CHAIN_LIMIT_BYTES = 906294061;
+export function cacheChainLimitBytes(quality: string): number {
+return quality === "origin" ? ORIGIN_CHAIN_LIMIT_BYTES :
+TRANSCODED_CHAIN_LIMIT_BYTES;
+}
+export type CacheLimitEntry = { candidate: PlaybackCandidate; total: number };
+export function predictCacheLimit(entries: CacheLimitEntry[]): {
+blocked: boolean; ordered: PlaybackCandidate[];
+over: { label: string; total: number; limit: number }[] } {
+const viable: PlaybackCandidate[] = [];
+const unknown: PlaybackCandidate[] = [];
+const overC: PlaybackCandidate[] = [];
+const over: { label: string; total: number; limit: number }[] = [];
+(entries || []).forEach((e) => {
+if (!e || !e.candidate) return;
+const limit = cacheChainLimitBytes(e.candidate.quality);
+const total = Number(e.total) || 0;
+if (total > limit) {
+overC.push(e.candidate);
+over.push({ label: e.candidate.label, total, limit });
+} else if (total > 0) viable.push(e.candidate);
+else unknown.push(e.candidate);
+});
+return { blocked: overC.length > 0 && !viable.length && !unknown.length,
+ordered: viable.concat(unknown).concat(overC), over };
+}
+export function planChainSwitch(error: any, currentQuality: string,
+hasNext: boolean, freshRetried: boolean): string {
+const e = error || {};
+const switchable = !!(e.singleLinkLimit || e.badHead ||
+e.preview || e.codecUnsupported);
+if (!switchable) return "fail";
+if (hasNext) return "next";
+if (e.singleLinkLimit && !freshRetried) return "fresh-other";
+return "fail";
+}
+// 新鲜候选里挑下一条（纯逻辑）：没试过的转码链（清晰度低者优先，
+// 总体积小更可能整条下完不撞限额）> 没试过的原画 > 无（同链新授权
+// 真机同上限，不再等待重试）。tried 是已试 chainId 集合。
+export function pickFreshChainAfterLimit(
+fresh: PlaybackCandidate[], tried: Set<string>,
+fileSize: number): PlaybackCandidate | null {
+const ordered = orderCacheCandidates(fresh || [], fileSize);
+const untriedT = ordered.filter((c) => c.quality === "transcoded" &&
+!tried.has(chainIdFor(c.quality, c.height || 0)));
+if (untriedT.length)
+return untriedT.slice().sort((a, b) =>
+(a.height || 9999) - (b.height || 9999))[0];
+const untriedO = ordered.find((c) => c.quality === "origin" &&
+!tried.has(chainIdFor(c.quality, c.height || 0)));
+if (untriedO) return untriedO;
+// 同链新授权不再重试：真机两链均在精确字节处 416、新授权同上限，
+// 确定性限额，等待重试只空转。无未试链即返回 null 明确失败。
+return null;
 }

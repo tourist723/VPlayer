@@ -111,11 +111,11 @@ check('释放时碰不碰 BackgroundKeeper：被拒走小窗一次都别碰', ()
 check('音乐保活共用 30 天冷却：掉签后不频繁弹 PRO 提示', () => {
   const music = readFileSync(new URL('../music_view.tsx', import.meta.url), 'utf8')
   const index = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
-  // 音乐侧：申请前查冷却、被拒落盘、没开过不停止、已开不重复申请。
-  eq(music.includes('isBkDenied(musicBkRejectedAt(), Date.now())'), true, '音乐申请前查冷却')
-  eq(music.includes('Storage.set("vpBkRejectedAt", Date.now())'), true, '音乐被拒落盘同一键')
-  eq(music.includes('if (!musicBkOn) return;'), true, '没开过不碰停止')
-  eq(!music.includes('if (on) await BackgroundKeeper.keepAlive();'), true, '无无条件申请旧写法')
+  // 音乐侧单所有权：不再直调 BackgroundKeeper，持有/释放委托根层，
+  // 冷却判读与被拒落盘只在根层一处（同键 vpBkRejectedAt）。
+  eq(music.includes('musicKeeperHooks'), true, '音乐保活委托根层')
+  eq(!music.includes('BackgroundKeeper.keepAlive') && !music.includes('BackgroundKeeper.stopKeepAlive'), true, '音乐不直调 BackgroundKeeper')
+  eq(index.includes('keeperMusicHeldRef') && index.includes('isBkDenied(keeperBkRejectedAt,Date.now())'), true, '根层统一查冷却')
   // 搜索侧：申请前重读落盘冷却（音乐侧先被拒也生效），续期失败切小窗。
   eq(index.includes("keeperBkRejectedAt=Number(Storage.get('vpBkRejectedAt')"), true, '搜索申请前重读冷却')
   eq(index.includes('续期失败：30 天内不再申请'), true, '续期失败记冷却切小窗')

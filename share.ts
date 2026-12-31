@@ -104,7 +104,8 @@ const bkHeaders=h=>{const out={};if(h&&typeof h==='object')for(const k of Object
 const bkLive=list=>{const out=[];for(const p of Array.isArray(list)?list:[]){if(!p||!Array.isArray(p.channels))continue;const channels=[];for(const ch of p.channels){if(!ch||!Array.isArray(ch.lines))continue;const lines=ch.lines.filter(l=>l&&/^https?:\/\//i.test(String(l.url||''))).map(l=>{const hd=bkHeaders(l.headers);return Object.keys(hd).length?{url:bkStr(l.url,2000),headers:hd}:{url:bkStr(l.url,2000)}});if(lines.length)channels.push({id:bkStr(ch.id,200),name:bkStr(ch.name,200),group:bkStr(ch.group,100),logo:bkStr(ch.logo,1000),lines})}if(channels.length||bkStr(p.source,2000))out.push({name:bkStr(p.name,200)||'直播源',source:bkStr(p.source,2000),epgUrl:bkStr(p.epgUrl,2000),channels})}return out}
 // 音乐源备份：导入音源的地址 + 脚本正文（粘贴导入的只有正文），还原时逐个重导入验证。
 const bkMusicSources=list=>{const seen=new Set(),out=[];for(const m of Array.isArray(list)?list:[]){if(!m)continue;const url=bkStr(m.url,2000).trim();const code=typeof m.code==='string'?m.code:'';if(!url&&!code.trim())continue;const key=url||('code:'+bkStr(m.name,200));if(seen.has(key))continue;seen.add(key);out.push({name:bkStr(m.name,200),version:bkStr(m.version,50),author:bkStr(m.author,200),url,enabled:m.enabled!==false,code})}return out}
-const bkPikFavs=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||(f.type!=='share'&&f.type!=='video')||!f.shareId||(f.type==='video'&&!f.fileId))continue;const key=f.type+':'+f.shareId+'/'+(f.type==='video'?String(f.fileId||''):String(f.parentId||''));if(seen.has(key))continue;seen.add(key);out.push({key,type:f.type,title:bkStr(f.title||f.name,300),addedAt:Number(f.addedAt)||0,shareId:bkStr(f.shareId,128),parentId:bkStr(f.parentId,128),passCode:bkStr(f.passCode,32),url:bkStr(f.url,500),fileId:bkStr(f.fileId,128),name:bkStr(f.name,300),size:Number(f.size)||0,thumb:bkStr(f.thumb,2000),duration:Number(f.duration)||0,mime:bkStr(f.mime,128)})}return out}
+const bkPikFavs=list=>{const seen=new Set(),out=[];for(const f of Array.isArray(list)?list:[]){if(!f||(f.type!=='share'&&f.type!=='video')||!f.shareId||(f.type==='video'&&!f.fileId))continue;const key=f.type+':'+f.shareId+'/'+(f.type==='video'?String(f.fileId||''):String(f.parentId||''));if(seen.has(key))continue;seen.add(key);
+out.push({key,type:f.type,title:bkStr(f.title||f.name,300),addedAt:Number(f.addedAt)||0,shareId:bkStr(f.shareId,128),parentId:bkStr(f.parentId,128),passCode:bkStr(f.passCode,32),url:bkStr(f.url,500),fileId:bkStr(f.fileId,128),name:bkStr(f.name,300),size:Number(f.size)||0,thumb:bkStr(f.thumb,2000),duration:Number(f.duration)||0,mime:bkStr(f.mime,128),pinned:f.pinned===true,pinnedAt:f.pinned===true?Number(f.pinnedAt)||0:0})}return out}
 // —— 全模块数据扩展（此前只备源/清单/直播/网盘收藏/音乐源，追剧、观看与
 // 搜索历史、置顶、音乐收藏/歌单/历史、偏好设置都没进备份，还原即丢）——
 const bkStrList=(list,cap)=>[...new Set((Array.isArray(list)?list:[]).map(x=>bkStr(x,300).trim()).filter(Boolean))].slice(0,cap||500)
@@ -429,8 +430,12 @@ export const EP_PAGE=48
 export const EP_COLS_WIDE=8
 export const EP_PAGE_WIDE=96
 export function epGrid(width:number):{cols:number,w:number,page:number}{
-if(!(width>=700))return {cols:EP_COLS,w:EP_W,page:EP_PAGE}
-const w=Math.max(EP_W,Math.floor((width-32-(EP_COLS_WIDE-1)*8)/EP_COLS_WIDE))
+if(!(width>=700)){
+// 窄屏/分屏窄窗按可用宽反算列宽防溢出（320 宽固定 78 必溢），下限 44 守触控。
+const w=width>0?Math.max(44,Math.min(EP_W,Math.floor((width-32-(EP_COLS-1)*8)/EP_COLS))):EP_W
+return {cols:EP_COLS,w,page:EP_PAGE}
+}
+const w=Math.max(64,Math.floor((width-32-(EP_COLS_WIDE-1)*8)/EP_COLS_WIDE))
 return {cols:EP_COLS_WIDE,w,page:EP_PAGE_WIDE}
 }
 function epNum(text:string):number{
@@ -2406,8 +2411,10 @@ vpShutdownHandlers.add(handler)
 return () => { vpShutdownHandlers.delete(handler) }
 }
 export function runVpShutdown(): number {
+// 不清空注册表：关脚本后同 JS 上下文重开（最小化还原/重新呈现）时
+// 模块级 handler 不会重新登记，清掉就再也关不干净。各 handler 须幂等，
+// 组件级 handler 卸载时自行注销，不靠这里清表防重复。
 const handlers = Array.from(vpShutdownHandlers)
-vpShutdownHandlers.clear()
 for (const handler of handlers) {
 try { handler() } catch (e) {}
 }
@@ -2432,10 +2439,15 @@ return () => {
 try { ses.removeInterruptionListener?.(listener) } catch (e) {}
 }
 }
-export async function activateVpAudioSession(): Promise<boolean> {
+// 音频会话单入口（收敛在 share.ts，调用方不再直摸 SharedAudioSession）：
+// exclusive=主媒体独占（起播/续播/原生续播 claim 时切回，不带 mixWithOthers，
+// 否则外部占用不发中断、自动暂停/恢复无从触发）；keeper=保活静音临时混音，
+// 不抢焦点、不打断用户正在听的其他软件。挂载时不激活——没起播就抢会话
+// 会把别家音频顶掉，激活只发生在 claim/起播/恢复这三个真实出声点。
+export async function activateVpAudioSession(mode: 'exclusive' | 'keeper' = 'exclusive'): Promise<boolean> {
 const ses: any = (globalThis as any).SharedAudioSession
 if (!ses) return false
-try { await ses.setCategory('playback', []) } catch (e) {}
+try { await ses.setCategory('playback', mode === 'keeper' ? ['mixWithOthers'] : []) } catch (e) {}
 try { await ses.setActive(true); return true } catch (e) { return false }
 }
 // 中断 ended 兜底：其他软件只是暂停播放、没有杀进程/释放会话时，
@@ -2875,3 +2887,20 @@ export const KEEPALIVE_MP4_B64=[
 'YIwcIRAEYIwcIRAEYIwcIRAEYIwcAAAAEQGenW5DPwAAB8XmP6IQBlOgIRAEYIwcIRAEYIwcIRAEYIwcAAAAFEGanzUILakymAQz',
 '//3xAAADACXgIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwcIRAEYIwc',
 ].join('')
+
+// 诊断日志去敏（纯逻辑）：用户把日志发出来排查时不带链接/凭据/标识。
+// 只保留链类型、字节、状态码、重试轨迹这类可行动信息；URL、token、
+// 提取码、share/file id、长十六进制/令牌串、本地绝对路径一律抹掉。
+export function sanitizeDiagText(text) {
+let s = String(text == null ? '' : text)
+// 快速路径：无链接/路径/邮箱/长标识特征的普通行跳过六条正则，
+// 日志每行都过这里，播放/搜索期间是持续开销。
+if (!/https?:|@|\/(?:Users|private|var|home)\/|token|pass_code|pwd|password|authorization|cookie|device_id|share_id|file_id|parent_id|[0-9a-f]{24,}|[A-Za-z0-9_-]{32,}/i.test(s)) return s
+s = s.replace(/https?:\/\/[^\s，。；、）)]+/gi, '[链接]')
+s = s.replace(/\b(token|pass_code_token|pass_code|pwd|password|authorization|cookie|device_id|share_id|file_id|parent_id)\s*[:=]\s*[^\s,，。；、&]+/gi, '$1=[已抹]')
+s = s.replace(/\/(?:Users|private|var|home)\/[^\s，。；、）)]+/g, '[路径]')
+s = s.replace(/\b[0-9a-f]{24,}\b/gi, '[标识]')
+s = s.replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[标识]')
+s = s.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[邮箱]')
+return s
+}

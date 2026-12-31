@@ -3,9 +3,12 @@
 // 用法：node tests/check_pikpak.mjs
 import {md5Hex} from '../pikpak_cache.ts'
 import {parseShareText, captchaSign, classifyFile, normalizeFile,
-  pickPlaybackCandidates, PikPakShareClient, shareStatusError, codecKnownPlayable, parseDuration, formatDuration, durationOf, thumbOf} from '../pikpak_cache.ts'
+  pickPlaybackCandidates, PikPakShareClient, shareStatusError, codecKnownPlayable, parseDuration, formatDuration, durationOf, thumbOf,
+  orderCacheCandidates, cacheCandidatePlayable, planChainSwitch, pickFreshChainAfterLimit, LARGE_CACHE_FILE_BYTES,
+  predictCacheLimit, cacheChainLimitBytes, TRANSCODED_CHAIN_LIMIT_BYTES, ORIGIN_CHAIN_LIMIT_BYTES} from '../pikpak_cache.ts'
 import {sanitizePikPakFav, sanitizePikPakFavList, togglePikPakFavorite,
-  groupPikPakFavorites, pikpakFavKey, pikpakFavShareUrl} from '../pikpak_cache.ts'
+  groupPikPakFavorites, pikpakFavKey, pikpakFavShareUrl, togglePikPakPin,
+  createPikPakLevelCache, pikpakLevelCacheKey} from '../pikpak_cache.ts'
 import {createPikPakTaskQueue, canTransitionCachePhase, cacheTaskKeyFor,
   monotonicCacheProgress, sanitizeCacheTaskTable,
   planCacheTaskReconcile, CACHE_PHASE_LABEL, planCacheFinish,
@@ -19,7 +22,8 @@ const hostSrc = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf
 const segSrc = hostSrc.split('// __SEGMENT_BEGIN__')[1].split('// __SEGMENT_END__')[0]
 writeFileSync(new URL('../.pikpak_segment_test_tmp.ts', import.meta.url),
   'import { parseContentRange } from "./pikpak_cache.ts"\n' + segSrc)
-const {planSegments, segmentRangeHeader, downloadSegmented, isDownloadStalled, armCancel} =
+const {planSegments, segmentRangeHeader, downloadSegmented, isDownloadStalled, armCancel,
+  classifyDownloadHttp, downloadBackoffMs, nextSegmentSize, backoffWithJitter} =
   await import('../.pikpak_segment_test_tmp.ts')
 unlinkSync(new URL('../.pikpak_segment_test_tmp.ts', import.meta.url))
 import {verifyDownloadedSize, verifyCacheBytes, probeMp4, progressFraction,
@@ -192,7 +196,7 @@ check('MP4 结构探针：时长/轨道/编码/预览截断', () => {
   const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(viewSrc.includes('player.onError'), '播放失败 diag 记录播放器错误')
   must(viewSrc.includes('expectedDuration: file.duration'), '缓存校验带原时长')
-  must(viewSrc.includes('(e as any).preview'), '预览截断触发换链')
+  must(viewSrc.includes('planChainSwitch('), '预览截断经 planChainSwitch 触发换链')
   must(hostSrc.includes('judgeMp4'), 'Python 校验路径同口径判定')
 })
 
@@ -378,6 +382,7 @@ await checkAsync('分段下载：单链上限下小段成功+段失败刷新直�
     append: async (bytes) => { chunks.push(bytes.slice()); stored += bytes.length },
     actualSize: async () => stored,
     refreshUrl: async () => { refreshes++; return 'https://example.com/v' + (refreshes + 1) },
+    sleepFn: async () => {},
   })
   eq(done, total, '分段补齐到总大小')
   eq(refreshes, 1, '段 403 后刷新直链一次')
@@ -405,11 +410,12 @@ await checkAsync('分段下载：同字节反复被拒判单链限额（假 fetc
       append: async (bytes) => { stored += bytes.length },
       actualSize: async () => stored,
       refreshUrl: async () => { refreshes++; return 'https://example.com/fresh' },
+      sleepFn: async () => {},
     })
   } catch (e) { caught = e }
   must(caught && caught.singleLinkLimit === true, '抛 singleLinkLimit')
   eq(caught.stallByte, 600, '停滞点为上限字节')
-  must(refreshes >= 1, '判定前刷新过直链重试')
+  eq(refreshes, 1, '416 同偏移只刷新重试一次即判限额，不空转 6 次')
 })
 
 
@@ -419,7 +425,10 @@ check('缓存默认转码链 + 编译防回归', () => {
   ])
   eq(list[0].chain, 'transcoded', 'chain 字段保留')
   const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
-  must(viewSrc.includes('pickFrom(candidates, true)'), '缓存默认先选转码链')
+  must(viewSrc.includes('orderCacheCandidates(candidates, file.size)'), '缓存选链走纯层排序')
+  must(viewSrc.includes('planChainSwitch(') && viewSrc.includes('fresh-other'), '限额自动换链接线')
+  must(viewSrc.includes('noticeVisible) setNotice'), '网盘提醒只在当前子 tab 显示')
+  must(viewSrc.includes('[缓存] 动作='), '结构化缓存诊断日志')
   must(!viewSrc.includes('probePikPakRangeBeforeLimit') && !hostSrc.includes('probePikPakRangeBeforeLimit'),
     '限额探针已删除（瘦身）')
   // 编译失败防回归（2026-12-26 对比 1.0.5 基线）：不是总大小问题，
@@ -443,6 +452,71 @@ check('缓存默认转码链 + 编译防回归', () => {
     const mods = [...src.matchAll(/^import \{[^}]*\} from ['"]([^'"]+)['"]/gm)].map((m) => m[1])
     must(new Set(mods).size === mods.length, f + ' 存在重复 import 模块')
   }
+})
+
+check('缓存选链：大文件转码优先/原画限额切转码', () => {
+  const cand = (quality, extra) => Object.assign({url: 'https://example.com/' + quality + Math.random(),
+    quality, label: quality, width: 0, height: 0, codec: '', container: 'mp4',
+    avSupported: true, codecPlayable: true}, extra || {})
+  const origin = cand('origin')
+  const t720 = cand('transcoded', {height: 720})
+  const big = LARGE_CACHE_FILE_BYTES + 1
+  eq(orderCacheCandidates([origin, t720], big)[0], t720, '大文件转码先于原画')
+  eq(orderCacheCandidates([origin, t720], big)[1], origin, '大文件原画只作兜底')
+  // 转码 TS 容器判 AV 不支持但可封装，不沉底、不拒选
+  const tTs = cand('transcoded', {height: 1080, container: 'ts', avSupported: false, codecPlayable: false, codec: ''})
+  eq(cacheCandidatePlayable(tTs), true, '转码 TS 可封装算可播')
+  eq(orderCacheCandidates([origin, tTs], big)[0], tTs, '大文件转码 TS 仍先于原画')
+  // 已知坏编码转码沉到原画之后，作最后兜底
+  const tBad = cand('transcoded', {height: 720, codec: 'av01', avSupported: false, codecPlayable: false})
+  eq(orderCacheCandidates([tBad, origin], big)[0], origin, '坏编码转码不抢原画')
+  // 同链去重、preview 剔除
+  const dup = cand('transcoded', {height: 720})
+  const prev = cand('preview')
+  eq(orderCacheCandidates([t720, dup, prev, origin], big).length, 2, '同链去重剔 preview')
+  // 换链判定：原画限额候选耗尽 -> 新鲜转码重试一次，不整任务失败
+  const limit = {singleLinkLimit: true}
+  eq(planChainSwitch(limit, 'origin', true, false), 'next', '有限额有下一条先换下一条')
+  eq(planChainSwitch(limit, 'origin', false, false), 'fresh-other', '原画限额耗尽重新解析换链')
+  eq(planChainSwitch(limit, 'origin', false, true), 'fail', '新鲜换链只重试一轮防死循环')
+  eq(planChainSwitch(limit, 'transcoded', false, false), 'fresh-other', '转码限额耗尽同样重新解析换链')
+  // 新鲜候选挑链：没试过的低清晰度转码优先，其次原画，最后同链新授权
+  const t852 = cand('transcoded', {height: 852})
+  const t480 = cand('transcoded', {height: 480})
+  eq(pickFreshChainAfterLimit([t852, t480, origin], new Set(['t852p']), big), t480, '转码限额换低清晰度链')
+  eq(pickFreshChainAfterLimit([t852, origin], new Set(['t852p']), big), origin, '无其他转码换原画')
+  eq(pickFreshChainAfterLimit([t852], new Set(['t852p']), big), null, '只有同链不再等待重试明确失败')
+  eq(planChainSwitch({kind: 'ratelimit'}, 'origin', true, false), 'fail', '限流不换链断点保留')
+  // 限额预判：转码约364MB/原画约906MB 全超限直接拦截不下载
+  eq(cacheChainLimitBytes('transcoded'), TRANSCODED_CHAIN_LIMIT_BYTES, '转码链限额阈值')
+  eq(cacheChainLimitBytes('origin'), ORIGIN_CHAIN_LIMIT_BYTES, '原画链限额阈值')
+  const t852b = cand('transcoded', {height: 852})
+  const both = predictCacheLimit([
+    {candidate: t852b, total: 604743924},
+    {candidate: origin, total: 1590612329}])
+  eq(both.blocked, true, '两链全超限预判拦截')
+  eq(both.over.length, 2, '超限链明细两条')
+  const t480b = cand('transcoded', {height: 480})
+  const withLow = predictCacheLimit([
+    {candidate: t852b, total: 604743924},
+    {candidate: t480b, total: 300 * 1024 * 1024},
+    {candidate: origin, total: 1590612329}])
+  eq(withLow.blocked, false, '有更低清晰度未超限不拦截')
+  eq(withLow.ordered[0], t480b, '未超限低清晰度链排最前')
+  const unk = predictCacheLimit([
+    {candidate: t852b, total: 0},
+    {candidate: origin, total: 1590612329}])
+  eq(unk.blocked, false, '总大小未知不判死')
+  eq(unk.ordered[0], t852b, '未知链排在超限链之前')
+  const smallOrigin = predictCacheLimit([
+    {candidate: t852b, total: 604743924},
+    {candidate: origin, total: 800 * 1024 * 1024}])
+  eq(smallOrigin.blocked, false, '原画未超906MB不拦截')
+  eq(smallOrigin.ordered[0], origin, '未超限原画排在超限转码之前')
+  const viewSrc2 = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(viewSrc2.includes('predictCacheLimit(entries)'), '缓存前限额预判接线')
+  must(viewSrc2.includes('probePikPakCandidateTotal('), '预判探候选链总大小')
+  must(viewSrc2.includes('大文件缓存预判限额'), '预判拦截直接报错提示')
 })
 
 check('链标识隔离 + 首字节探针 + 旧索引迁移', () => {
@@ -519,6 +593,7 @@ await checkAsync('分段下载：首字节坏头立即停，不重试拼接', as
       append: async () => {},
       actualSize: async () => 0,
       refreshUrl: async () => { refreshes++; return 'https://example.com/fresh' },
+      sleepFn: async () => {},
       headCheck: () => { const e = new Error('bad head'); e.badHead = true; throw e },
     })
   } catch (e) { caught = e }
@@ -542,6 +617,13 @@ check('MPEG-TS 容器识别：登记完整不重下，remux 接线', () => {
   must(runtime.includes('remux_ts_to_mp4') && runtime.includes('remuxTsCache'), 'runtime remux op')
   must(runtime.includes('_hevc_sps_info') && runtime.includes('track["width"], track["height"]'), 'HEVC 宽高写入视频轨')
   must(hostSrc.includes('videoFrames') && hostSrc.includes('audioDuration'), 'remux diag 完整性字段')
+  must(!runtime.includes('data = fh.read()') && runtime.includes('188 * 16384'), 'demux 流式分块不整文件读内存')
+  must(runtime.includes('_nal_starts') && runtime.includes('data.find'), 'NAL 起始码 find 跳扫非逐字节')
+  must(runtime.includes('.remux.progress') && hostSrc.includes('remux.progress'), '转封装进度文件+前端轮询')
+  must(readFileSync(new URL('../bridge.ts', import.meta.url), 'utf8').includes('remuxTimeoutMs'), '转封装超时按大小缩放')
+  must(!hostSrc.includes('直走分段下载'), '大文件不直走JS分段（162速度回退）')
+  must(hostSrc.includes('统计只查存在性'), '缓存统计不全量校验拖卡')
+  must(hostSrc.includes('慢滴看门狗'), '慢滴连接看门狗')
   must(!/structureUnknown|tailHex|8388608/.test(hostSrc), '不引入早期探针构造')
   const bridge = readFileSync(new URL('../bridge.ts', import.meta.url), 'utf8')
   must(bridge.includes('runHostPython') && bridge.includes('_hostQueue'),
@@ -568,12 +650,12 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   const viewSrc = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(viewSrc.includes('const inResult ='), '结果阶段判定')
   must(viewSrc.includes('props.section === "files"') && viewSrc.includes('props.section === "favs"') && viewSrc.includes('props.section === "cache"'), '网盘抽屉子 tab 文件/收藏/缓存过滤缺失')
-  must(viewSrc.includes('if (inOriginResult)') && !viewSrc.includes('if (!playing && inOriginResult)'), '网盘播放不锁子 tab：结果页在播放器下方照常显示')
+  must(viewSrc.includes('if (!hiddenOnlyPlayer && inOriginResult)') && !viewSrc.includes('if (!playing && inOriginResult)'), '网盘播放不锁子 tab：结果页在播放器下方照常显示（非 active 隐藏除外）')
   must(!viewSrc.includes('title="缓存队列"'), '独立缓存队列区块删除')
   must(viewSrc.includes('缓存列表') && viewSrc.includes('title="缓存管理"'), '队列合并进缓存管理')
   must(viewSrc.includes('enqueueCache(ref: ShareRef, file: ShareFile, wantPlay = false)'), '缓存默认静默不设播放意图')
   must(!viewSrc.includes('title="打开"') && viewSrc.includes('void enterFolder(file)'), '文件夹整行点击打开，无单独打开按钮')
-  must(!viewSrc.includes('续传缓存') && viewSrc.includes('enqueueCache(currentRef, file, !!(cached && cached.complete))'), '视频整行点击缓存，已缓存点击播放，无单独缓存/播放按钮')
+  must(!viewSrc.includes('title="续传缓存"') && viewSrc.includes('enqueueCache(currentRef, file, !!(cached && cached.complete))'), '视频整行点击缓存，已缓存点击播放，无单独缓存/播放按钮')
   must(viewSrc.includes('cacheThumbH = 84') && viewSrc.includes('scaleToFill frame={{ width: props.w') && viewSrc.includes('clipShape') && !viewSrc.includes('scaleToFit') && !viewSrc.includes('THUMB_BG'), '预览图填满裁剪无边框与右侧三行等高')
   must(viewSrc.includes('"时长 " + formatDuration(file.duration)'), '视频行显示时长')
   eq(parseDuration({duration: 492}), 492, '秒时长')
@@ -588,7 +670,7 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   must(viewSrc.includes('completeEntries') && viewSrc.includes('key={"c-" + entry.key}'), '缓存管理枚举完整缓存视频')
   must(viewSrc.includes('getCompletePikPakCache(entry.key'), '完整缓存行播放按钮')
   must(viewSrc.includes('void deleteCacheEntry(entry.key)'), '完整缓存行删除按钮')
-  must(viewSrc.includes('function CacheRow') && viewSrc.includes('<Thumb url={props.thumb}'), '缓存行左预览图右名称/大小时长/按钮版式')
+  must(viewSrc.includes('function CacheRow') && viewSrc.includes('<Thumb url={props.thumb}') && viewSrc.includes('<HStack spacing={8}>{props.children}</HStack>') && !viewSrc.includes('<VStack spacing={8}>{props.children}</VStack>'), '缓存行左预览图，播放/删除按钮在大小时长行下方横排')
   must(viewSrc.includes('thumb={entry.thumb}') && viewSrc.includes('thumb={p.file.thumb}'), '缓存枚举带缩略图（无则占位）')
   must(viewSrc.includes('thumb: file.thumb'), '缓存时存缩略图 URL')
   eq(thumbOf({file_info: {thumbnail_link: 'https://example.com/a.jpg'}}), 'https://example.com/a.jpg', 'file_info 缩略图字段')
@@ -615,10 +697,10 @@ check('UI 阶段互斥与缓存静默/队列合并/时长显示', () => {
   must(viewSrc.includes('stackRef.current.length > 1') && viewSrc.includes('stackRef.current.slice(0, -1)') && viewSrc.includes('stackRef.current.concat([level])'), '返回逐级回退读最新浏览栈镜像，不被旧闭包栈带回文件页')
   const indexSrc = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
   must(viewSrc.includes('void openShare(ref, item.title, "favs")') && viewSrc.includes('setResultOriginAll(origin === "favs" ? "favs" : "files")') && !viewSrc.includes('onOpenResult') && !viewSrc.includes('onExitResult') && !indexSrc.includes('onOpenResult') && !indexSrc.includes('onExitResult'), '收藏链接在收藏内打开不跳文件子 tab（无跨子 tab 回调）')
-  must(viewSrc.includes('const inOriginResult = inResult && (!props.section || props.section === resultOrigin)') && viewSrc.includes('if (inOriginResult)') && viewSrc.includes('!(inResult && resultOrigin === "favs" && props.section === "favs")') && viewSrc.includes('!(inResult && resultOrigin === "files")'), '结果页只在来源子 tab 显示，切换子 tab 只隐藏、浏览栈层级保留，切回原层级；退到底回来源列表')
+  must(viewSrc.includes('const inOriginResult = inResult && (!props.section || props.section === resultOrigin)') && viewSrc.includes('if (!hiddenOnlyPlayer && inOriginResult)') && viewSrc.includes('!(inResult && resultOrigin === "favs" && props.section === "favs")') && viewSrc.includes('!(inResult && resultOrigin === "files")'), '结果页只在来源子 tab 显示，切换子 tab 只隐藏、浏览栈层级保留，切回原层级；退到底回来源列表')
   must(!viewSrc.includes('backSwipe') && viewSrc.includes('左右滑已统一为子 tab 切换') && viewSrc.includes('void goBack()'), '文件夹返回只用按钮，左右滑统一子 tab 切换不双触发')
   must(viewSrc.includes('videoOnly') && viewSrc.includes('f.kind === "video" || f.kind === "folder"'), '筛选按钮只显示视频（保留文件夹导航）再点关闭')
-  must(viewSrc.includes('task.status === "running" ? "systemOrange"'), '缓存中状态黄色显示（与源链接收藏同色 systemOrange）')
+  must(viewSrc.includes('task.status === "running" ? STATUS.systemOrange'), '缓存中状态黄色显示（与源链接收藏同色 systemOrange）')
 })
 
 await checkAsync('同一视频点击开关：再点取消，取消收尾前不新起任务', async () => {
@@ -756,10 +838,10 @@ check('网盘收藏打开提示与清除已结束按钮', () => {
   must(viewSrc.includes('setOpeningFavAll("")'),
     '打开结束清打开中状态')
   must(viewSrc.includes('setOpeningFolderAll(file.id)') &&
-    viewSrc.includes('if (!client || busy || openingFolderRef.current) return'),
+    viewSrc.includes('if (!client || busyRef.current || openingFolderRef.current) return'),
     '文件夹点击标记打开中且防重复点')
   must(viewSrc.includes('openingFolder === file.id') &&
-    viewSrc.includes('disabled={file.kind === "folder" && !!openingFolder}'),
+    viewSrc.includes('disabled={(file.kind === "folder" && !!openingFolder) || (file.kind !== "folder" && !isVideo)}'),
     '文件夹行内转圈打开中且文件夹行禁用')
   must(!viewSrc.includes('key="r-busy"'),
     '打开文件夹不再上方通知栏播报，只保留行内转圈')
@@ -1067,6 +1149,163 @@ check('已封装半成品对账识别重做', () => {
   const view = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
   must(view.includes('cached.expected || 0, file.duration || 0'),
     '播放入口传原时长识别半成品')
+})
+
+check('下载失败分类与退避（拦截/限流不立即重试）', () => {
+  eq(classifyDownloadHttp(403), 'auth', '403 直链过期/拦截')
+  eq(classifyDownloadHttp(429), 'ratelimit', '429 限流')
+  eq(classifyDownloadHttp(503), 'ratelimit', '503 限流')
+  eq(classifyDownloadHttp(416), 'range', '416 范围')
+  eq(classifyDownloadHttp(500), 'transient', '500 瞬时')
+  eq(classifyDownloadHttp(0), 'transient', '网络错误瞬时')
+  eq(downloadBackoffMs(1), 1000, '退避 1s')
+  eq(downloadBackoffMs(3), 4000, '退避指数')
+  eq(downloadBackoffMs(9), 30000, '退避封顶 30s')
+  eq(downloadBackoffMs(1, 20), 20000, '认 Retry-After')
+  eq(downloadBackoffMs(1, 999), 60000, 'Retry-After 封顶 60s')
+})
+
+await checkAsync('分段下载：429 退避不刷链，恢复后续传断点', async () => {
+  const total = 1000; let stored = 600; let refreshes = 0; let hits = 0
+  const sleeps = []
+  const fetchFn = async (url, init) => {
+    hits++
+    if (hits <= 2)
+      return {status: 429, headers: {get: (n) => n === 'retry-after' ? '7' : null}}
+    const m = /bytes=(\d+)-(\d+)/.exec(init.headers.Range || '')
+    const start = Number(m[1]); const end = Number(m[2])
+    const body = new Uint8Array(end - start + 1)
+    return {status: 206, headers: {get: (n) => n === 'content-range' ? `bytes ${start}-${end}/${total}` : null},
+      arrayBuffer: async () => body.buffer}
+  }
+  const done = await downloadSegmented({
+    url: 'https://example.com/v', total, start: stored, segmentSize: 256,
+    fetchFn, append: async (b) => { stored += b.length },
+    actualSize: async () => stored,
+    refreshUrl: async () => { refreshes++; return 'https://example.com/fresh' },
+    sleepFn: async (ms) => { sleeps.push(ms) },
+  })
+  eq(done, total, '限流恢复后补齐')
+  eq(refreshes, 0, '429 不刷链不打解析接口')
+  eq(sleeps.join(','), '7000,7000', '按 Retry-After 退避')
+})
+
+await checkAsync('分段下载：403/不认Range 不判单链限额，断点保留', async () => {
+  for (const status of [403, 200]) {
+    let stored = 600; let caught = null
+    try {
+      await downloadSegmented({
+        url: 'https://example.com/v', total: 1000, start: stored, segmentSize: 256,
+        fetchFn: async () => ({status, headers: {get: () => null},
+          arrayBuffer: async () => new ArrayBuffer(0)}),
+        append: async (b) => { stored += b.length },
+        actualSize: async () => stored,
+        refreshUrl: async () => 'https://example.com/fresh',
+        sleepFn: async () => {}, maxSegmentAttempts: 2,
+      })
+    } catch (e) { caught = e }
+    must(caught && !caught.singleLinkLimit, status + ' 不判单链限额不换链')
+    eq(stored, 600, status + ' 断点字节不丢')
+    if (status === 200) must(caught.rangeIgnored === true, '200 标 rangeIgnored')
+  }
+})
+
+await checkAsync('分段下载：短读有进展不累计失败次数', async () => {
+  const total = 1000; let stored = 0
+  const fetchFn = async (url, init) => {
+    const m = /bytes=(\d+)-(\d+)/.exec(init.headers.Range || '')
+    const start = Number(m[1])
+    const body = new Uint8Array(Math.min(100, total - start))
+    return {status: 206, headers: {get: () => null},
+      arrayBuffer: async () => body.buffer}
+  }
+  const done = await downloadSegmented({
+    url: 'https://example.com/v', total, start: 0, segmentSize: 256,
+    fetchFn, append: async (b) => { stored += b.length },
+    actualSize: async () => stored, sleepFn: async () => {},
+  })
+  eq(done, total, '每次短读但前进，最终补齐不放弃')
+  eq(stored, total, '落盘总字节正确')
+})
+
+await checkAsync('分段下载：段内短读重试不重复字节（163回归）', async () => {
+  const total = 1000; let stored = 0; const chunks = []
+  const source = new Uint8Array(total)
+  for (let i = 0; i < total; i++) source[i] = i % 251
+  const fetchFn = async (url, init) => {
+    const m = /bytes=(\d+)-(\d+)/.exec(init.headers.Range || '')
+    const start = Number(m[1]); const end = Number(m[2])
+    const body = source.slice(start, Math.min(end + 1, start + 100))
+    return {status: 206, headers: {get: () => null},
+      arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length)}
+  }
+  const done = await downloadSegmented({
+    url: 'https://example.com/v', total, start: 0, segmentSize: 256,
+    fetchFn, append: async (b) => { chunks.push(b.slice()); stored += b.length },
+    actualSize: async () => stored, sleepFn: async () => {},
+  })
+  eq(done, total, '短读重试补齐')
+  eq(stored, total, '落盘不超总大小')
+  const joined = new Uint8Array(stored); let off = 0
+  for (const c of chunks) { joined.set(c, off); off += c.length }
+  must(joined.every((b, i) => b === source[i]), '拼接字节与源一致无重复')
+})
+
+check('直链策略：自适应段长/抖动/保活/并发克制', () => {
+  const MB = 1024 * 1024
+  eq(nextSegmentSize(8 * MB, 4 * MB), 16 * MB, '快则段翻倍')
+  eq(nextSegmentSize(32 * MB, 4 * MB), 32 * MB, '段封顶32MB')
+  eq(nextSegmentSize(8 * MB, 100 * 1024), 4 * MB, '慢则段减半')
+  eq(nextSegmentSize(2 * MB, 100 * 1024), 2 * MB, '段保底2MB')
+  eq(nextSegmentSize(8 * MB, 0, 'ratelimit'), 4 * MB, '限流段减半')
+  eq(nextSegmentSize(8 * MB, 1 * MB), 8 * MB, '中速保持')
+  eq(backoffWithJitter(1000, 0), 1000, '抖动下限')
+  eq(backoffWithJitter(1000, 1), 1250, '抖动上限+25%')
+  const host = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
+  must(host.includes('直链保活刷新'), '段界保活刷链')
+  const view = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  must(view.includes('MAX_PRE_RESOLVE = 1'), '预解析并发克制为1')
+})
+
+check('断点保住：续传不认Range不删半截', () => {
+  const host = readFileSync(new URL('../pikpak_host.ts', import.meta.url), 'utf8')
+  must(host.includes('err.rangeIgnored = true') && host.includes('断点已保留'),
+    'rangeIgnored 保留断点口径')
+  must(!host.includes('if (resumeFrom > 0 && status === 200) {\nawait removeCacheSiblings'),
+    '续传 200 不再删半截从 0 下')
+  must(host.includes('断点续传跳过预检'), '续传跳过预检减少拦截触发')
+  must(host.includes('pendingBytes >= 4 * 1024 * 1024'), '写合并 4MB')
+})
+
+
+check('网盘收藏置顶+层级会话缓存+跳播放器', () => {
+  const list = sanitizePikPakFavList([
+    {type:'share',shareId:'s1',title:'甲',addedAt:1},
+    {type:'share',shareId:'s2',title:'乙',addedAt:2},
+    {type:'share',shareId:'s3',title:'丙',addedAt:3,pinned:true,pinnedAt:10}])
+  eq(groupPikPakFavorites(list).share.map(f=>f.title).join(','), '丙,甲,乙', '置顶组内排前')
+  const r1 = togglePikPakPin(list, list[0].key, 20)
+  must(r1.pinned && groupPikPakFavorites(r1.list).share[0].title==='甲', '后置顶更靠前')
+  const r2 = togglePikPakPin(r1.list, list[0].key, 30)
+  must(!r2.pinned && !r2.list[0].pinnedAt, '取消置顶清时间')
+  must(sanitizePikPakFav({type:'share',shareId:'s9',pinned:'yes'}).pinned===false, '置顶只认布尔真')
+  const c = createPikPakLevelCache({ttlMs:1000, maxEntries:2})
+  c.set(pikpakLevelCacheKey('s1',''), 'root', 0)
+  c.set(pikpakLevelCacheKey('s1','f1'), 'sub', 0)
+  eq(c.get('s1/', 500), 'root', '层级缓存命中')
+  eq(c.get('s1/', 1500), null, '层级缓存过期删除')
+  c.set('a',1,0); c.set('b',2,0); c.set('c',3,0)
+  must(c.size()===2 && c.get('a',0)===null, '层级缓存条数上限淘汰最旧')
+  c.clear(); eq(c.size(), 0, '层级缓存清空')
+  const view = readFileSync(new URL('../pikpak_view.tsx', import.meta.url), 'utf8')
+  const index = readFileSync(new URL('../index.tsx', import.meta.url), 'utf8')
+  must(view.includes('icon={item.pinned ? "pin.fill" : "pin"}') && view.includes('togglePinFav(item)'), '收藏行置顶图标钮')
+  must(view.includes('registerVpShutdown(() => { pikLevelCache.clear(); })') && view.includes('showCachedLevel') && view.includes('层级缓存命中'), '会话缓存关脚本清+命中上屏')
+  must(!view.includes('Storage.set("vpPikLevel') && !view.includes('storeSet("vpPikLevel'), '层级缓存不落盘')
+  must(view.includes('frame={{ height: thumbH }}') && view.includes('lineLimit={2}>{item.title}') && view.includes('spacing={2}'), '收藏行固定行高+溢出省略+图标间距减小')
+  must(view.includes('frame={{ height: props.h }}') && view.includes('lineLimit={1}>{props.name}') && view.includes('lineLimit={1}>{props.meta}') && (view.match(/width=\{80\} compact/g)||[]).length===8 && !view.includes('width={104}'), '缓存行固定行高+标题/大小时长各一行省略+播放删除小按钮')
+  must(view.includes('<Section title="当前位置">') && !view.includes('<Section title={level.title}>'), '当前位置标题不双播报')
+  must(index.includes('vpPikList') && index.includes('setPikListEpoch') && view.includes('pikSession') && view.includes('pikPlayerSingleton'), '缓存起播跳播放器+重挂快照恢复')
 })
 
 let failed = 0

@@ -37,7 +37,6 @@ addVpAudioInterruptionListener,
 watchVpAudioInterruptionEnd,
 coverThumbUrl,
 createCoverGate,
-isBkDenied,
 listWindow,
 LIST_WINDOW_FIRST,
 registerVpShutdown
@@ -76,7 +75,6 @@ type LxSourceMeta = any;
 const Storage: any = (globalThis as any).Storage;
 const AVPlayer: any = (globalThis as any).AVPlayer;
 const MediaPlayer: any = (globalThis as any).MediaPlayer;
-const BackgroundKeeper: any = (globalThis as any).BackgroundKeeper;
 
 // 全仓不用 interface（1.0.5 基线无此构造），统一 type 别名。
 type UserPlaylist = {
@@ -101,7 +99,10 @@ const MODE_ICON: Record<PlayMode, string> = {
 function storeGet<T>(key: string, fallback: T): T {
   try {
     const v = Storage.get(key);
-    return v == null ? fallback : (v as T);
+    if (v == null) return fallback;
+    // 深拷贝：Storage 返回对象可能被宿主冻结，调用方会改收藏/歌单
+    // 数组与条目，直改会抛 readonly 或串改存档（同 loadMetas 口径）。
+    return JSON.parse(JSON.stringify(v)) as T;
   } catch {
     return fallback;
   }
@@ -153,7 +154,7 @@ function MiniDisc({ url, playing }: { url: string; playing: boolean }) {
   const [angle, setAngle] = useState(0);
   useEffect(() => {
     if (!playing) return;
-    const t = setInterval(() => setAngle((a) => (a + 15) % 360), 500);
+    const t = setInterval(() => setAngle((a) => (a + 3) % 360), 100);
     return () => clearInterval(t);
   }, [playing]);
   return (
@@ -169,7 +170,7 @@ function BigDisc({ url, playing }: { url: string; playing: boolean }) {
   const [angle, setAngle] = useState(0);
   useEffect(() => {
     if (!playing) return;
-    const t = setInterval(() => setAngle((a) => (a + 15) % 360), 500);
+    const t = setInterval(() => setAngle((a) => (a + 3) % 360), 100);
     return () => clearInterval(t);
   }, [playing]);
   return (
@@ -179,22 +180,25 @@ function BigDisc({ url, playing }: { url: string; playing: boolean }) {
   );
 }
 
-const ACCENT = "#7C5CFF";
+const ACCENT: any = { light: "#6A4AE0", dark: "#A78BFA" };
+const ACCENT_BG = "#6A4AE0";
 const PRIMARY: any = { light: "#111111", dark: "#FFFFFF" };
-const SECONDARY: any = { light: "#6B7280", dark: "#9CA3AF" };
+const SECONDARY: any = { light: "#5B6472", dark: "#9CA3AF" };
 
 // 全仓统一底部栏规格：主 tab 栏与各模块子 tab 栏（含音乐）共用同一组件，
 // 外宽/高度/边距/圆角/图标字号完全一致，项数不同只均分内宽，切换不跳动。
 // 底距只留 4（原 18 太靠上、栏下大片空白）：全栏统一往屏幕下方移，贴近底边。
 // 不用系统 TabView 栏：系统栏宽高随项数与附件变化，与自绘主栏来回跳。
-export function vpBottomBarWidth(): number {
-  let dw = 390;
+export function vpSceneWidth(): number {
   try {
     const d: any = (globalThis as any).Device;
     const w = Number(d?.sceneBounds?.width ?? d?.screen?.width ?? 0);
-    if (w > 0) dw = w;
+    if (w > 0) return w;
   } catch {}
-  return Math.max(280, Math.min(dw - 32, 520));
+  return 390;
+}
+export function vpBottomBarWidth(): number {
+  return Math.max(280, Math.min(vpSceneWidth() - 32, 520));
 }
 export function VpBottomBar(props: any) {
   const items = props.items || [];
@@ -239,10 +243,23 @@ function vpMarkSwipe(d: any): void {
 // 到边界停住不循环（不乱跳）。simultaneousGesture 与列表纵向滚动并行，
 // 须横向位移够大且明显压过纵向才触发，点按/纵滑不受影响。
 // minDistance 降到 10 是为了滑动一开始就标记抑制点按，切 tab 阈值仍是 70。
+// 横向列表（每日推荐/热搜）与左右滑切子 tab 区分：横向列表上的横拖先标记
+// 占用窗，切 tab 手势松手时见占用窗直接放弃，横向列表可正常滚动；
+// 列表外横滑不受影响。子手势 onChanged 先于父手势 onEnded 到达。
+let vpHorizontalScrollUntil = 0;
+export function vpHorizontalScrollGesture(): any {
+  if (typeof DragGesture !== "function") return undefined;
+  return DragGesture({ minDistance: 5 }).onChanged((d: any) => {
+    const dx = Number(d?.translation?.width ?? d?.translation?.x ?? 0);
+    const dy = Number(d?.translation?.height ?? d?.translation?.y ?? 0);
+    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) vpHorizontalScrollUntil = Date.now() + 600;
+  });
+}
 export function vpTabSwipe(values: string[], current: string, onSelect: (v: string) => void): any {
   if (typeof DragGesture !== "function") return undefined;
   return DragGesture({ minDistance: 10 }).onChanged(vpMarkSwipe).onEnded((d: any) => {
     vpMarkSwipe(d);
+    if (Date.now() < vpHorizontalScrollUntil) return;
     const dx = Number(d?.translation?.width ?? d?.translation?.x ?? 0);
     const dy = Number(d?.translation?.height ?? d?.translation?.y ?? 0);
     if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
@@ -390,11 +407,12 @@ function Chip(props: { title: string; icon?: string; action: () => void }) {
         spacing={6}
         padding={{ horizontal: 12, vertical: 0 }}
         frame={{ height: 44 }}
+        fixedSize={{ horizontal: true, vertical: false }}
         contentShape="rect"
         glassEffect={{ type: "rect", cornerRadius: 999 } as any}
       >
-        {props.icon ? <Image systemName={props.icon} foregroundStyle={SECONDARY} /> : null}
-        <Text font="footnote" foregroundStyle={PRIMARY}>{props.title}</Text>
+        {props.icon ? <Image systemName={props.icon} foregroundStyle={SECONDARY} frame={{ width: 16, height: 16 }} accessibilityHidden={true} /> : null}
+        <Text font="footnote" lineLimit={1} fixedSize={{ horizontal: true, vertical: false }} layoutPriority={1} foregroundStyle={PRIMARY}>{props.title}</Text>
       </HStack>
     </Button>
   );
@@ -414,7 +432,7 @@ function SectionHeader({ title, subtitle }: { title: string; subtitle?: string }
   return (
     <HStack spacing={8}>
       <VStack alignment="leading" spacing={2}>
-        <Text font={19} fontWeight="bold" foregroundStyle={PRIMARY} accessibilityHeading="h2">{title}</Text>
+        <Text font="title3" fontWeight="bold" foregroundStyle={PRIMARY} accessibilityHeading="h2">{title}</Text>
         {subtitle ? (
           <Text font="caption" foregroundStyle={SECONDARY}>{subtitle}</Text>
         ) : null}
@@ -435,8 +453,8 @@ function SongRow(props: {
   return (
     <HStack spacing={12} padding={{ vertical: 6 }}>
       <Cover url={song.img} size={54} />
-      <Button buttonStyle="borderless" accessibilityLabel={song.name} accessibilityHint="播放这首歌" accessibilityAddTraits={props.isCurrent ? "isSelected" : undefined} action={vpGuarded(props.onPlay)}>
-        <VStack alignment="leading" spacing={4}>
+      <Button buttonStyle="borderless" accessibilityLabel={`${song.name}，${song.singer}，${PLATFORM_NAMES[song.source]}${props.isCurrent ? "，正在播放" : ""}`} accessibilityHint="播放这首歌" accessibilityAddTraits={props.isCurrent ? "isSelected" : undefined} action={vpGuarded(props.onPlay)}>
+        <VStack alignment="leading" spacing={4} frame={{ height: 54 }} contentShape="rect">
           <HStack spacing={6}>
             <Text
               fontWeight={props.isCurrent ? "bold" : "semibold"}
@@ -446,7 +464,7 @@ function SongRow(props: {
               {song.name}
             </Text>
             {props.isCurrent ? (
-              <Image systemName="speaker.wave.2.fill" foregroundStyle={ACCENT} />
+              <Image systemName="speaker.wave.2.fill" foregroundStyle={ACCENT} accessibilityHidden={true} />
             ) : null}
           </HStack>
           <Text font="caption" foregroundStyle={SECONDARY} multilineTextAlignment="leading">
@@ -457,11 +475,11 @@ function SongRow(props: {
       <Spacer />
       <Button
         buttonStyle="borderless"
-        accessibilityLabel={props.isFav ? "取消收藏" : "收藏"}
+        accessibilityLabel={(props.isFav ? "取消收藏 " : "收藏 ") + song.name}
         accessibilityAddTraits={props.isFav ? "isSelected" : undefined}
         frame={{ width: 44, height: 44 }}
         systemImage={props.isFav ? "heart.fill" : "heart"}
-        foregroundStyle={props.isFav ? "#FF5C8A" : SECONDARY}
+        foregroundStyle={props.isFav ? { light: "#D7003A", dark: "#FF6B8A" } : SECONDARY}
         action={vpGuarded(props.onFav)}
       />
     </HStack>
@@ -597,43 +615,12 @@ function PlaylistCard(props: {
             padding={8}
           />
         </ZStack>
-        <Text font={14} fontWeight="semibold" foregroundStyle={PRIMARY} multilineTextAlignment="leading" lineLimit={2}>{p.name}</Text>
+        <Text font="subheadline" fontWeight="semibold" foregroundStyle={PRIMARY} multilineTextAlignment="leading" lineLimit={2}>{p.name}</Text>
         <Text font="caption2" foregroundStyle={SECONDARY} multilineTextAlignment="leading">
           {`${p.trackCount ? `${p.trackCount} 首` : ""}${p.trackCount && p.playCount ? " · " : ""}${p.playCount ? `${Math.round(p.playCount / 10000)} 万播放` : ""}`}
         </Text>
       </VStack>
     </NavigationLink>
-  );
-}
-
-const CHART_COLORS: [string, string][] = [
-  ["#FF5C8A", "#FF9A5C"],
-  ["#5C8AFF", "#5CD6FF"],
-  ["#7C5CFF", "#C65CFF"],
-  ["#00B894", "#55E6C1"],
-];
-
-function ChartsPage(props: { platform: Platform; renderSong: (song: Song, list: Song[]) => any; onPlayAll: (list: Song[]) => void; diag?: (text: string) => void }) {
-  const charts = PLATFORM_CHARTS[props.platform] || PLATFORM_CHARTS.wy;
-  return (
-    <ScrollView navigationTitle={`${PLATFORM_NAMES[props.platform]}榜单`} navigationBarTitleDisplayMode="large" navigationBarBackButtonHidden={true}>
-      <VStack alignment="leading" spacing={4} padding={{ horizontal: 16, vertical: 12 }}>
-        <PlaylistBackButton />
-        {charts.map((c, i) => (
-          <NavigationLink
-            key={c.id}
-            destination={<PlaylistDetailPage source={props.platform} id={c.id} name={c.name} renderSong={props.renderSong} onPlayAll={props.onPlayAll} diag={props.diag} />}
-          >
-            <HStack spacing={12} padding={{ vertical: 12 }}>
-              <Text font="subheadline" fontWeight="bold" foregroundStyle={ACCENT}>{`${i + 1}`}</Text>
-              <Text font="callout" fontWeight="semibold" foregroundStyle={PRIMARY}>{c.name}</Text>
-              <Spacer />
-              <Image systemName="chevron.right" foregroundStyle={SECONDARY} />
-            </HStack>
-          </NavigationLink>
-        ))}
-      </VStack>
-    </ScrollView>
   );
 }
 
@@ -693,9 +680,6 @@ function DiscoverPage(props: {
     };
   }, [reloadKey, sourcePlatform]);
 
-  const today = new Date();
-  const dateText = `${today.getMonth() + 1} 月 ${today.getDate()} 日`;
-
   return (
     <ScrollView
       navigationTitle="发现"
@@ -733,7 +717,7 @@ function DiscoverPage(props: {
             </Text>
             {/* 行动按钮与空状态卡同规格：自绘 168×44 胶囊，图标文字整体居中 */}
             <Button buttonStyle="borderless" action={vpGuarded(props.onGoProfile)}>
-              <HStack alignment="center" spacing={6} frame={{ width: 168, height: 44 }} contentShape="rect" background={{ style: ACCENT, shape: { type: "rect", cornerRadius: 999 } } as any}>
+              <HStack alignment="center" spacing={6} frame={{ width: 168, height: 44 }} contentShape="rect" background={{ style: ACCENT_BG, shape: { type: "rect", cornerRadius: 999 } } as any}>
                 <Spacer />
                 <Image systemName="slider.horizontal.3" foregroundStyle="#FFFFFF" />
                 <Text font="subheadline" fontWeight="semibold" foregroundStyle="#FFFFFF" lineLimit={1}>去音源管理</Text>
@@ -757,7 +741,7 @@ function DiscoverPage(props: {
               <Button title="重试" systemImage="arrow.clockwise" action={() => setReloadKey(reloadKey + 1)} />
             </VStack>
           ) : (
-            <ScrollView axes="horizontal" scrollIndicator="never">
+            <ScrollView axes="horizontal" scrollIndicator="never" simultaneousGesture={vpHorizontalScrollGesture()}>
               <HStack alignment="top" spacing={12}>
                 {playlists.slice(0, 10).map((p) => (
                   <PlaylistCard key={p.id} playlist={p} size={140} renderSong={props.renderSong} onPlayAll={props.onPlayAll} diag={props.diag} />
@@ -798,7 +782,7 @@ function DiscoverPage(props: {
         {words.length > 0 ? (
           <VStack alignment="leading" spacing={12}>
             <SectionHeader title="热搜" />
-            <ScrollView axes="horizontal" scrollIndicator="never">
+            <ScrollView axes="horizontal" scrollIndicator="never" simultaneousGesture={vpHorizontalScrollGesture()}>
               <HStack spacing={8}>
                 {words.slice(0, 12).map((w, i) => (
                   <Chip key={w} title={`${i + 1} ${w}`} icon={i < 3 ? "flame.fill" : undefined} action={() => props.onHotword(w)} />
@@ -810,15 +794,13 @@ function DiscoverPage(props: {
 
         <VStack alignment="leading" spacing={12}>
           <SectionHeader title={`热门歌单 · ${PLATFORM_NAMES[sourcePlatform]}`} />
+          {/* iPad 宽屏热门歌单四列（卡宽按场景宽均分），手机保持两列 */}
           <LazyVGrid
-            columns={[
-              { size: { type: "flexible", min: 140, max: "infinity" } },
-              { size: { type: "flexible", min: 140, max: "infinity" } },
-            ] as any}
+            columns={Array.from({ length: vpSceneWidth() >= 700 ? 4 : 2 }).map(() => ({ size: { type: "flexible", min: 120, max: "infinity" } })) as any}
             spacing={16}
           >
             {playlists.slice(10, 26).map((p) => (
-              <PlaylistCard key={p.id} playlist={p} size={168} renderSong={props.renderSong} onPlayAll={props.onPlayAll} diag={props.diag} />
+              <PlaylistCard key={p.id} playlist={p} size={vpSceneWidth() >= 700 ? Math.floor((vpSceneWidth() - 32 - 48) / 4) : 168} renderSong={props.renderSong} onPlayAll={props.onPlayAll} diag={props.diag} />
             ))}
           </LazyVGrid>
         </VStack>
@@ -901,7 +883,7 @@ function SearchPage(props: {
         {props.history.length > 0 && !props.searched ? (
           <VStack alignment="leading" spacing={12}>
             <SectionHeader title="搜索历史" />
-            <ScrollView axes="horizontal" scrollIndicator="never">
+            <ScrollView axes="horizontal" scrollIndicator="never" simultaneousGesture={vpHorizontalScrollGesture()}>
               <HStack spacing={8}>
                 {props.history.map((w) => (
                   <Chip key={w} title={w} icon="clock" action={() => props.onHistoryWord(w)} />
@@ -952,6 +934,9 @@ function UserPlaylistDetailPage(props: {
   // 删自己，导航目的地随歌单一起消失，宿主导航栈状态不一致卡死。
   // 系统歌单（收藏歌单）：自动生成、不可删除，移除歌曲即取消收藏。
   system?: boolean;
+  // 列表层状态进详情（不用 NavigationLink，避免系统展开箭头）时传入；
+  // 不传则走导航栈 dismiss（平台歌单详情等旧路径）。
+  onBack?: () => void;
 }) {
   const pl = props.playlist;
   const [shownCount, setShownCount] = useState(LIST_WINDOW_FIRST);
@@ -960,7 +945,17 @@ function UserPlaylistDetailPage(props: {
   return (
     <List navigationTitle={pl.name} navigationBarBackButtonHidden={true}>
       <Section>
-        <PlaylistBackButton />
+        {props.onBack ? (
+          <Button buttonStyle="borderless" accessibilityLabel="返回歌单列表" action={vpGuarded(props.onBack)}>
+            <HStack alignment="center" spacing={4} frame={{ height: 44 }} contentShape="rect">
+              <Image systemName="chevron.left" foregroundStyle={ACCENT} frame={{ width: 20, height: 20 }} accessibilityHidden={true} />
+              <Text font="body" foregroundStyle={ACCENT}>返回</Text>
+              <Spacer />
+            </HStack>
+          </Button>
+        ) : (
+          <PlaylistBackButton />
+        )}
         <Text foregroundStyle={SECONDARY}>{`${pl.songs.length} 首歌曲`}</Text>
         {pl.songs.length > 0 ? (
           <Button title="播放全部" systemImage="play.fill" action={() => props.onPlayAll(pl.songs)} />
@@ -1020,11 +1015,29 @@ function LibraryPage(props: {
   // 列表层删除歌单（不必点进去）：行尾删除钮先二次确认。pending 与
   // 删除回调都走 ref 镜像，防宿主保留旧 action 闭包删错/删旧表。
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<UserPlaylist | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const pendingDeleteRef = useRef<UserPlaylist | null>(null);
   const deletePlaylistRef = useRef(props.onDeletePlaylist);
   deletePlaylistRef.current = props.onDeletePlaylist;
   const favPlaylist: UserPlaylist = { id: "__favorites", name: "我喜欢的音乐", songs: props.favorites, createdAt: 0 };
   const allPlaylists = [favPlaylist, ...props.playlists];
+  // 点歌单行进详情走状态切换，不用 NavigationLink：List 内 NavigationLink
+  // 自带系统展开箭头且无法隐藏，用户要求删掉展开图标、点行进入保留。
+  const [openPlaylistId, setOpenPlaylistId] = useState("");
+  const openPlaylist = allPlaylists.find((pl) => pl.id === openPlaylistId);
+  if (openPlaylist) {
+    const isFavOpen = openPlaylist.id === "__favorites";
+    return (
+      <UserPlaylistDetailPage
+        playlist={openPlaylist}
+        renderSong={props.renderSong}
+        onPlayAll={props.onPlayAll}
+        onRemoveSong={isFavOpen ? (_pl, song) => props.onRemoveFavorite(song) : props.onRemoveSong}
+        system={isFavOpen}
+        onBack={() => setOpenPlaylistId("")}
+      />
+    );
+  }
   return (
     <List
       confirmationDialog={{
@@ -1107,7 +1120,7 @@ function LibraryPage(props: {
       {panel === "recent" ? (
         <Section title={`最近播放（${props.history.length}）`}>
           {props.history.length > 0 ? (
-            <Button title="清空播放历史" systemImage="trash" action={props.onClearHistory} />
+            <Button title={confirmClearHistory ? "确认清空播放历史" : "清空播放历史"} systemImage="trash" role="destructive" action={() => { if (confirmClearHistory) { setConfirmClearHistory(false); props.onClearHistory(); } else setConfirmClearHistory(true); }} />
           ) : null}
           {props.history.length === 0 ? (
             <Text foregroundStyle={SECONDARY}>播放过的歌会出现在这里</Text>
@@ -1123,16 +1136,11 @@ function LibraryPage(props: {
           const cover = pl.songs.length > 0 ? pl.songs[0].img || "" : "";
           return (
             <HStack key={pl.id} spacing={4}>
-            <NavigationLink
-              destination={
-                <UserPlaylistDetailPage
-                  playlist={pl}
-                  renderSong={props.renderSong}
-                  onPlayAll={props.onPlayAll}
-                  onRemoveSong={isFavPlaylist ? (_pl, song) => props.onRemoveFavorite(song) : props.onRemoveSong}
-                  system={isFavPlaylist}
-                />
-              }
+            <Button
+              key={`open-${pl.id}`}
+              buttonStyle="borderless"
+              accessibilityLabel={`打开歌单 ${pl.name}`}
+              action={vpGuarded(() => setOpenPlaylistId(pl.id))}
             >
               <HStack spacing={12} padding={{ vertical: 4 }}>
                 {cover ? (
@@ -1152,10 +1160,8 @@ function LibraryPage(props: {
                   </Text>
                 </VStack>
                 <Spacer />
-                {/* 本行在 List 内，NavigationLink 自带系统展开箭头，
-                    不再自绘 chevron.right，否则右侧出现两个箭头。 */}
               </HStack>
-            </NavigationLink>
+            </Button>
             {isFavPlaylist ? null : (
               <Button
                 key={`del-${pl.id}`}
@@ -1188,6 +1194,7 @@ function ProfilePage(props: {
   onDeleteSource: (meta: LxSourceMeta) => void;
   onClearHistory: () => void;
   onExportBackup?: () => void;
+  exportBusy?: boolean;
   onExit: () => void;
 }) {
   const [url, setUrl] = useState(musicDraft.profileUrl);
@@ -1201,6 +1208,7 @@ function ProfilePage(props: {
   const expandedRef = useRef<string[]>([]);
   // 删除音源必须二次确认：卡片整行点击不删除（List 行内按钮曾整卡触发误删）
   const [pendingDelete, setPendingDelete] = useState<LxSourceMeta | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   return (
     <List
       confirmationDialog={{
@@ -1229,7 +1237,7 @@ function ProfilePage(props: {
             background={grad("#7C5CFF", "#FF5C8A")}
           />
           <VStack alignment="leading" spacing={4}>
-            <Text font={18} fontWeight="bold" foregroundStyle={PRIMARY}>VPlayer 音乐</Text>
+            <Text font="headline" fontWeight="bold" foregroundStyle={PRIMARY}>VPlayer 音乐</Text>
             <Text font="caption" foregroundStyle={SECONDARY}>
               {`已导入 ${props.sources.length} 个音源 · 音质 ${props.quality}`}
             </Text>
@@ -1249,8 +1257,8 @@ function ProfilePage(props: {
         <Text font="footnote" foregroundStyle={SECONDARY}>
           音源不支持所选音质时会自动降到它支持的最高一档。多个音源按列表顺序依次尝试。
         </Text>
-        <Button title="清空播放历史" systemImage="trash" action={props.onClearHistory} />
-        {props.onExportBackup ? <Button title="导出音乐备份" systemImage="square.and.arrow.up" action={props.onExportBackup} /> : null}
+        <Button title={confirmClearHistory ? "确认清空播放历史" : "清空播放历史"} systemImage="trash" role="destructive" action={() => { if (confirmClearHistory) { setConfirmClearHistory(false); props.onClearHistory(); } else setConfirmClearHistory(true); }} />
+        {props.onExportBackup ? <Button title="导出音乐备份" systemImage="square.and.arrow.up" disabled={!!props.exportBusy} action={props.onExportBackup} /> : null}
       </Section>
 
       <Section title="音源管理">
@@ -1262,7 +1270,7 @@ function ProfilePage(props: {
             return (
             <VStack key={m.id} alignment="leading" spacing={6}>
               <HStack spacing={8}>
-                <Button key={`expand-${m.id}`} buttonStyle="borderless" action={vpGuarded(() => {
+                <Button key={`expand-${m.id}`} buttonStyle="borderless" accessibilityLabel={`${expanded ? "收起" : "展开"}音源 ${m.name}`} accessibilityAddTraits={expanded ? "isSelected" : undefined} action={vpGuarded(() => {
                   const cur = expandedRef.current;
                   const next = cur.indexOf(m.id) >= 0 ? cur.filter((x) => x !== m.id) : [...cur, m.id];
                   expandedRef.current = next;
@@ -1270,7 +1278,6 @@ function ProfilePage(props: {
                 })}>
                   <HStack spacing={6} frame={{ height: 44 }} contentShape="rect">
                     <Text font="callout" foregroundStyle={PRIMARY} lineLimit={1}>{`${m.name}${m.version ? ` v${m.version}` : ""}`}</Text>
-                    <Image systemName={expanded ? "chevron.up" : "chevron.down"} foregroundStyle={SECONDARY} />
                   </HStack>
                 </Button>
                 <Spacer />
@@ -1296,7 +1303,7 @@ function ProfilePage(props: {
         <HStack spacing={0}>
           <Spacer />
           <Button buttonStyle="borderless" action={vpGuarded(() => { importOpenRef.current = !importOpenRef.current; setImportOpen(importOpenRef.current); })}>
-            <HStack alignment="center" spacing={6} frame={{ width: 220, height: 44 }} contentShape="rect" background={{ style: ACCENT, shape: { type: "rect", cornerRadius: 999 } } as any}>
+            <HStack alignment="center" spacing={6} frame={{ width: 220, height: 44 }} contentShape="rect" background={{ style: ACCENT_BG, shape: { type: "rect", cornerRadius: 999 } } as any}>
               <Spacer />
               <Image systemName="square.and.arrow.down" foregroundStyle="#FFFFFF" />
               <Text font="callout" fontWeight="semibold" foregroundStyle="#FFFFFF" lineLimit={1}>导入音源</Text>
@@ -1473,7 +1480,7 @@ function PlayerPage(props: {
                   <HStack spacing={12} padding={{ vertical: 6 }}>
                     <Cover url={s.img} size={44} />
                     <VStack alignment="leading" spacing={4}>
-                      <Text font={14} fontWeight={isCur ? "bold" : "semibold"} foregroundStyle={isCur ? "#FF3B5C" : PRIMARY} multilineTextAlignment="leading" lineLimit={1}>
+                      <Text font="subheadline" fontWeight={isCur ? "bold" : "semibold"} foregroundStyle={isCur ? { light: "#D7003A", dark: "#FF6B8A" } : PRIMARY} multilineTextAlignment="leading" lineLimit={1}>
                         {s.name}
                       </Text>
                       <Text font="caption" foregroundStyle={SECONDARY} multilineTextAlignment="leading" lineLimit={1}>
@@ -1481,7 +1488,7 @@ function PlayerPage(props: {
                       </Text>
                     </VStack>
                     <Spacer />
-                    {isCur ? <Image systemName="speaker.wave.2.fill" foregroundStyle="#FF3B5C" /> : null}
+                    {isCur ? <Image systemName="speaker.wave.2.fill" foregroundStyle={{ light: "#D7003A", dark: "#FF6B8A" }} /> : null}
                     <Text font="caption" foregroundStyle={SECONDARY}>{s.interval}</Text>
                   </HStack>
                 </Button>
@@ -1498,7 +1505,7 @@ function PlayerPage(props: {
           {pane === 1 ? (
             <VStack spacing={8} padding={{ horizontal: 8, vertical: 16 }} frame={{ height: 316 }}>
               {lyricWindow.length === 0 ? (
-                <Text font={14} foregroundStyle={SECONDARY}>暂无歌词，点这里返回封面</Text>
+                <Text font="subheadline" foregroundStyle={SECONDARY}>暂无歌词，点这里返回封面</Text>
               ) : (
                 lyricWindow.map((l, i) => {
                   const isCur = Math.max(0, lyricIdx - 3) + i === lyricIdx;
@@ -1523,8 +1530,8 @@ function PlayerPage(props: {
           {props.status || (props.loading ? "解析播放地址中…" : props.playing ? "正在播放" : "已暂停")}
         </Text>
 
-        <HStack spacing={40}>
-          <Button accessibilityLabel={props.isFav ? "取消收藏" : "收藏"} accessibilityAddTraits={props.isFav ? "isSelected" : undefined} action={props.onFav}>
+        <HStack spacing={24}>
+          <Button accessibilityLabel={(props.isFav ? "取消收藏 " : "收藏 ") + song.name} accessibilityAddTraits={props.isFav ? "isSelected" : undefined} action={props.onFav}>
             <Image systemName={props.isFav ? "heart.fill" : "heart"} foregroundStyle={props.isFav ? "#FF3B5C" : SECONDARY} frame={{ width: 44, height: 44 }} />
           </Button>
           <Button accessibilityLabel="歌词" accessibilityAddTraits={pane === 1 ? "isSelected" : undefined} action={() => setPane(1)}>
@@ -1568,8 +1575,8 @@ function PlayerPage(props: {
           </HStack>
         </VStack>
 
-        <HStack spacing={24}>
-          <Button accessibilityLabel="播放模式" action={props.onCycleMode}>
+        <HStack spacing={16}>
+          <Button accessibilityLabel="播放模式" accessibilityValue={MODE_LABEL[props.mode]} action={props.onCycleMode}>
             <Image systemName={MODE_ICON[props.mode]} foregroundStyle={SECONDARY} frame={{ width: 44, height: 44 }} />
           </Button>
           <Button accessibilityLabel="上一首" action={props.onPrev}>
@@ -1616,50 +1623,38 @@ function updateNowPlaying(song: Song | null, playing: boolean, pos: number, dur:
   } catch {}
 }
 
-// 音乐保活与全源搜索共用同一被拒冷却（vpBkRejectedAt，30 天）：
-// TF/PRO 失效后第一次申请被拒即落盘，冷却期内播放/暂停/切歌
-// 一次都不再碰 BackgroundKeeper（申请与停止都可能弹升级提示），
-// 期满才重试一次；成功清记录。旧写法每次播放无条件申请、每次
-// 暂停无条件停止，掉签后会频繁弹 PRO 提示。
-let musicBkOn = false;
-let musicBkChain: Promise<void> = Promise.resolve();
-function musicBkRejectedAt(): number {
-  try { return Number(Storage.get("vpBkRejectedAt") || 0) || 0; }
-  catch { return 0; }
-}
-function musicBkDeny() {
-  musicBkOn = false;
-  try { Storage.set("vpBkRejectedAt", Date.now()); } catch {}
-}
-async function keepAliveNow(on: boolean) {
-  if (!BackgroundKeeper) return;
-  if (!on) {
-    // 没成功开过就不停止：被拒/冷却轮次碰停止同样可能弹提示。
-    if (!musicBkOn) return;
-    musicBkOn = false;
-    try { await BackgroundKeeper.stopKeepAlive(); } catch {}
-    return;
-  }
-  if (musicBkOn) return;
-  if (isBkDenied(musicBkRejectedAt(), Date.now())) return;
-  try {
-    const ok = await BackgroundKeeper.keepAlive();
-    if (ok === false) { musicBkDeny(); return; }
-    musicBkOn = true;
-    try { Storage.set("vpBkRejectedAt", 0); } catch {}
-  } catch { musicBkDeny(); }
-}
+// 保活单所有权：音乐不再自维护 BackgroundKeeper，持有/释放委托根层
+// 同一套状态与串行队列（与搜索/网盘长任务同账），避免双所有权互掐
+// 停保活、改音频会话。被拒 30 天冷却由根层统一判读。本地只记持有
+// 标志防重复申请/释放，启停串行防播放/暂停连发乱序。
+const musicKeeperHooks: { start: () => Promise<void>; stop: () => Promise<void> } = {
+  start: async () => {},
+  stop: async () => {},
+};
+let musicKeeperHeld = false;
+let musicKeeperChain: Promise<void> = Promise.resolve();
 function keepAlive(on: boolean): Promise<void> {
-  // 播放/暂停连发时串行落地，避免开/关乱序把状态写反。
-  musicBkChain = musicBkChain.then(
-    () => keepAliveNow(on), () => keepAliveNow(on));
-  return musicBkChain;
+  musicKeeperChain = musicKeeperChain.then(async () => {
+    if (on && !musicKeeperHeld) {
+      musicKeeperHeld = true;
+      try { await musicKeeperHooks.start(); } catch {}
+    } else if (!on && musicKeeperHeld) {
+      musicKeeperHeld = false;
+      try { await musicKeeperHooks.stop(); } catch {}
+    }
+  }, async () => {});
+  return musicKeeperChain;
 }
 
 // 「返回」是统一底部栏第一项，点击直接 onBack（不再用系统 Tab 守门轮询）。
-export function MusicView(props: { diag?: (text: string) => void; toolbar?: any; onBack?: () => void; pauseSignal?: number; resumeSignal?: number; autoResumeSignal?: number; playerSignal?: number; stopSignal?: number; active?: boolean; sourcesSignal?: number; onPlaybackState?: (st: { title: string; img: string; playing: boolean; auto?: boolean } | null) => void; onExportBackup?: () => void }) {
+export function MusicView(props: { diag?: (text: string) => void; toolbar?: any; onBack?: () => void; pauseSignal?: number; resumeSignal?: number; playerSignal?: number; stopSignal?: number; active?: boolean; sourcesSignal?: number; onPlaybackState?: (st: { title: string; img: string; playing: boolean; auto?: boolean } | null) => void; onExportBackup?: () => void; exportBusy?: boolean; onClaimPlayback?: (auto: boolean) => boolean; keeperStart?: () => Promise<void>; keeperStop?: () => Promise<void> }) {
+  if (props.keeperStart) musicKeeperHooks.start = props.keeperStart;
+  if (props.keeperStop) musicKeeperHooks.stop = props.keeperStop;
   const [page, setPage] = useState("discover");
   useEffect(() => {
+    // 同上下文重开时上次退出可能没走完 keepAlive(false)，本地持有标志
+    // 不复位会挡掉本次保活申请、根层永不持有。
+    musicKeeperHeld = false;
     try {
       props?.diag?.("音乐 tab 已启动");
     } catch {}
@@ -1706,34 +1701,48 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
   useEffect(() => {
     if (props.active !== false) setPage("discover");
   }, [props.active]);
-  // 续播分手动/自动两条信号：小唱片手动续播走 resumeSignal（清自动
-  // 标记、照常互斥赢），跨模块停播自动续播走 autoResumeSignal（置
-  // 自动标记、撞上其他模块在播让行）。此前共用一个信号，视图分不清
-  // 本次续播性质，自动标记粘住后手动续播被当自动让行、互斥失效。
-  function doResumeMusic(auto: boolean) {
+  // 小唱片手动续播走 resumeSignal（清自动标记、照常互斥赢）。音乐
+  // 被其他模块暂停后不再自动续播，只能手动恢复；仅外部音频占用
+  // 退出走自动恢复（置自动标记、撞上其他模块在播让行）。
+  // play 前同步 claim（组合根仲裁）：手动起播独占暂停其余三路；
+  // 中断恢复其他模块在播时让行。无 claim 钩子时放行（独立形态）。
+  function claimMusic(auto: boolean): boolean {
+    try { return props.onClaimPlayback ? props.onClaimPlayback(auto) : true; } catch { return true; }
+  }
+  function doResumeMusic() {
     const song = currentRef.current;
     if (!song || playingRef.current) return;
-    autoResumedRef.current = auto;
-    if (!auto) interruptedResumeRef.current = false;
+    autoResumedRef.current = false;
+    interruptedResumeRef.current = false;
     const player = playerRef.current;
     if (!player || loadedKeyRef.current !== songKey(song)) {
-      playSong(song, queueRef.current, { auto });
-      try { props?.diag?.(auto ? "其他模块停播，音乐自动续播：重新解析播放" : "小唱片点击续播：重新解析播放"); } catch {}
+      playSong(song, queueRef.current);
+      try { props?.diag?.("小唱片点击续播：重新解析播放"); } catch {}
       return;
     }
     // 续播等待期间若被跨模块暂停信号作废（序号已递增），迟到的续播
     // 不得把歌又拉起来与视频/直播叠音。
     const seq = playSeqRef.current;
+    // 模块级占位先行：同步 claim 再等音频会话，等待期其他模块起播
+    // 会递增 seq 作废本次续播。保活不阻塞起播（此前 await keepAlive
+    // 排在保活队列后，申请挂住时音乐迟迟不播、迟到又叠音）。
+    if (!claimMusic(false)) {
+      try { props?.diag?.("音乐续播让行（其他模块在播）"); } catch {}
+      return;
+    }
     ensureAudioSession().then(async () => {
       if (playSeqRef.current !== seq || loadedKeyRef.current !== songKey(song)) return;
-      await keepAlive(true);
-      if (playSeqRef.current !== seq || loadedKeyRef.current !== songKey(song)) return;
+      if (!claimMusic(false)) {
+        try { props?.diag?.("音乐续播让行（其他模块在播）"); } catch {}
+        return;
+      }
       try { player.play(); } catch {}
+      void keepAlive(true);
       playingRef.current = true;
       setPlaying(true);
       setStatus("正在播放");
       updateNowPlaying(song, true, player.currentTime || 0, player.duration || durationRef.current);
-      try { props?.diag?.(auto ? "其他模块停播，音乐自动续播：已继续播放" : "小唱片点击续播：已继续播放"); } catch {}
+      try { props?.diag?.("小唱片点击续播：已继续播放"); } catch {}
     });
   }
   const resumeSignalRef = useRef(0);
@@ -1741,15 +1750,8 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
     const sig = props.resumeSignal || 0;
     if (!sig || sig === resumeSignalRef.current) return;
     resumeSignalRef.current = sig;
-    doResumeMusic(false);
+    doResumeMusic();
   }, [props.resumeSignal]);
-  const autoResumeSignalRef = useRef(0);
-  useEffect(() => {
-    const sig = props.autoResumeSignal || 0;
-    if (!sig || sig === autoResumeSignalRef.current) return;
-    autoResumeSignalRef.current = sig;
-    doResumeMusic(true);
-  }, [props.autoResumeSignal]);
   const dismiss = Navigation.useDismiss();
   const [showPlayer, setShowPlayer] = useState(false);
   // 双击主界面小唱片：直达正在播放的大唱片播放器页（单击暂停/播放）。
@@ -1903,9 +1905,18 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
   async function playSong(song: Song, list: Song[], opts?: { startSourceId?: string; resumeAt?: number; switchFrom?: string; targetName?: string; auto?: boolean }) {
     interruptedResumeRef.current = false;
     // 自动标记只认本次起播性质：手动点播/切歌/切源清掉照常互斥赢，
-    // 自动续播/中断恢复重解析置上让行。此前标记粘住不清，手动续播
-    // 被组合根当自动续播让行，暂停再播放互斥失效。
+    // 中断恢复重解析置上让行。此前标记粘住不清，手动续播
+    // 被组合根当自动恢复让行，暂停再播放互斥失效。
     autoResumedRef.current = !!opts?.auto;
+    // 模块级占位：点歌即 claim，解析期其他模块已被暂停；中断自动
+    // 恢复撞上其他模块占位直接让行不解析。解析完成
+    // 待起播时下方再 claim 一次复核（等待期可能被手动起播顶掉，
+    // 那时 seq 已被暂停信号作废，这里是双保险）。
+    if (!claimMusic(!!opts?.auto)) {
+      setStatus("已暂停：其他内容正在播放，点播放继续");
+      try { props?.diag?.("音乐自动起播让行（其他模块占位）：" + song.name); } catch {}
+      return;
+    }
     const seq = ++playSeqRef.current;
     const q = list && list.length ? list : [song];
     let idx = q.findIndex((s) => songKey(s) === songKey(song));
@@ -1989,6 +2000,15 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
       }
       await ensureAudioSession();
       if (playSeqRef.current !== seq) return;
+      // 解析完成待起播：play 前同步 claim。自动起播撞上其他模块
+      // 在播让行（不装源不出声）；手动点播独占暂停其余三路。
+      if (!claimMusic(!!opts?.auto)) {
+        loadingRef.current = false;
+        setLoading(false);
+        setStatus("已暂停：其他内容正在播放，点播放继续");
+        try { props?.diag?.("音乐自动起播让行（其他模块在播）：" + song.name); } catch {}
+        return;
+      }
       const player = ensurePlayer();
       // 异常判定：时长明显太短（试听片段）、缓冲超时、播放错误 -> 自动切下一个音源
       const outcome = await new Promise<string>((resolve) => {
@@ -2140,11 +2160,15 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
       // 续播等待期间若被跨模块暂停信号作废（序号已递增）或已切歌，
       // 迟到的续播不得把旧歌又拉起来。
       const seq = playSeqRef.current;
+      // 同 doResumeMusic 口径：play 前先同步 claim 占位暂停其他模块，
+      // 会话就绪后再 claim 复核；此前只在异步回调里 claim，等待期
+      // 其他模块照常播、迟到 claim 还可能与新起播打架。
+      claimMusic(false);
       ensureAudioSession().then(async () => {
         if (playSeqRef.current !== seq || loadedKeyRef.current !== songKey(song)) return;
-        await keepAlive(true);
-        if (playSeqRef.current !== seq || loadedKeyRef.current !== songKey(song)) return;
+        claimMusic(false);
         player.play();
+        void keepAlive(true);
         playingRef.current = true;
         setPlaying(true);
         setStatus("正在播放");
@@ -2159,6 +2183,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
     if (auto && modeRef.current === "single") {
       const player = playerRef.current;
       if (player) {
+        if (!claimMusic(true)) return;
         player.currentTime = 0;
         player.play();
         setPlaying(true);
@@ -2175,7 +2200,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
     } else {
       idx = (idx + 1) % q.length;
     }
-    playSong(q[idx], q);
+    playSong(q[idx], q, { auto });
   }
 
   function prev() {
@@ -2254,7 +2279,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
   };
 
   // 其他软件占用音频：中断前在播/解析才暂停并记恢复意图，占用退出
-  // 自动续播（解析被打断的重新解析）；原本就暂停的不擅自播。官方
+  // 自动恢复（解析被打断的重新解析）；原本就暂停的不擅自播。官方
   // 监听只给 began/ended，无 shouldResume，靠 interruptedResumeRef 判读。
   useEffect(() => {
     const resumeAfterInterruption = () => {
@@ -2273,9 +2298,12 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
       const seq = playSeqRef.current;
       ensureAudioSession().then(async () => {
         if (playSeqRef.current !== seq || loadedKeyRef.current !== songKey(song)) return;
-        await keepAlive(true);
-        if (playSeqRef.current !== seq || loadedKeyRef.current !== songKey(song)) return;
+        if (!claimMusic(true)) {
+          try { props?.diag?.("音频占用已退出，但其他模块正在播放，音乐不自动恢复"); } catch {}
+          return;
+        }
         try { player.play(); } catch {}
+        void keepAlive(true);
         playingRef.current = true;
         setPlaying(true);
         setStatus("正在播放");
@@ -2359,6 +2387,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
       };
     } catch {}
     const timer = setInterval(() => {
+      if (!activeRef.current && !playingRef.current && !loadingRef.current) return;
       const player = playerRef.current;
       const song = currentRef.current;
       if (!player || !song) return;
@@ -2500,22 +2529,6 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
     }
   }
 
-  // 粘贴脚本导入入口已删，此函数保留给正文导入复用（备份还原走 music.ts 的 importMusicSources）。
-  async function importCode(code: string) {
-    if (importing) return;
-    setImporting(true);
-    setStatus("正在验证音源脚本…");
-    try {
-      const meta = await importSourceFromCode(code);
-      setSources(loadMetas());
-      setStatus(`已导入音源「${meta.name}」，支持 ${meta.platforms.map((p) => PLATFORM_NAMES[p as Platform] || p).join(" / ") || "未知平台"}`);
-    } catch (e: any) {
-      setStatus(`音源导入失败：${e?.message || e}`);
-    } finally {
-      setImporting(false);
-    }
-  }
-
   const renderSong = (song: Song, list: Song[]) => (
     <SongRow
       key={songKey(song)}
@@ -2585,7 +2598,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
       <MiniDisc url={current.img} playing={playing && props.active !== false && !showPlayer} />
       <Button accessibilityLabel={"打开播放器，" + current.name} action={() => setShowPlayer(true)}>
         <VStack alignment="leading" spacing={2}>
-          <Text font={14} fontWeight="semibold" foregroundStyle={PRIMARY} lineLimit={1}>{current.name}</Text>
+          <Text font="subheadline" fontWeight="semibold" foregroundStyle={PRIMARY} lineLimit={1}>{current.name}</Text>
           <Text font="caption" foregroundStyle={SECONDARY} lineLimit={1}>
             {loading ? (status || "解析播放地址中…") : `${current.singer}${sourceName ? ` · 音源 ${sourceName}` : ""} · ${fmtInterval(position)} / ${fmtInterval(duration || current.intervalSec)}`}
           </Text>
@@ -2624,11 +2637,16 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
   const musicPage = (value: string, content: any) => (
     <ZStack key={value}>{content}</ZStack>
   );
+  // 隐藏且未播未解析：整棵音乐树不构造（hooks 已全部跑完才返回，
+  // 顺序不乱）；播放/解析中常驻保队列与状态同步。
+  if (props.active === false && !playing && !loading) return <ZStack />;
   return (
     <ZStack ignoresSafeArea={{ regions: "keyboard", edges: "bottom" }} fullScreenCover={{
             isPresented: showPlayer,
             onChanged: setShowPlayer,
-            content: (
+            // PlayerPage 只在打开时构造：每渲染构造整页（歌词/队列行）
+            // 是隐藏常驻的重渲染税，关着时 content 给空。
+            content: showPlayer ? (
               <NavigationStack>
                 <PlayerPage
                   current={current}
@@ -2656,7 +2674,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
                   onExit={exitApp}
                 />
               </NavigationStack>
-            ),
+            ) : null,
           }}>
       <VStack spacing={0} alignment="center" simultaneousGesture={vpTabSwipe(["back", "discover", "search", "library", "profile"], page, (v: string) => { if (v === "back") exitApp(); else setPage(v); })}>
         <ZStack>
@@ -2803,7 +2821,7 @@ export function MusicView(props: { diag?: (text: string) => void; toolbar?: any;
                       setQuality={setQuality}
                       importing={importing}
                       status={status}
-                      onExportBackup={props.onExportBackup}
+                      onExportBackup={props.onExportBackup} exportBusy={props.exportBusy}
                       onExit={exitApp}
                       onImportUrl={importUrl}
                       onToggleSource={(meta, enabled) => {

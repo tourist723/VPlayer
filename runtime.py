@@ -168,13 +168,6 @@ def _push_proxy_to_shims(sid=''):
     except Exception:
         pass
 
-def _open_legs(sid=''):
-    """本进程内 fetchUrl / CMS 适配层要尝试的出口顺序（None 表示直连）。"""
-    mode=_effective_mode(sid)
-    url=_PROXY_CONFIG['url']
-    if mode=='proxy' and url:return [url]
-    if mode=='direct' or not url:return [None]
-    return [None,url]
 
 def _build_opener(proxy_url=None):
     """按指定出口构建 opener。proxy_url=None 表示强制直连。"""
@@ -752,12 +745,13 @@ def _fullbox(typ, version, flags, payload):
     return _box(typ, bytes([version]) + flags.to_bytes(3, "big") + payload)
 
 class _SampleStore(object):
+    # 大文件样本数十万级：1MB 写缓冲 + 顺序写不 seek，避免逐样本
+    # 跨文件系统往返把转封装拖慢（旧版每样本 seek+write）。
     def __init__(self, tmp_path):
-        self.fh = open(tmp_path, "w+b")
+        self.fh = open(tmp_path, "w+b", buffering=1024 * 1024)
         self.pos = 0
 
     def add(self, data):
-        self.fh.seek(self.pos)
         self.fh.write(data)
         ref = (self.pos, len(data))
         self.pos += len(data)
@@ -891,7 +885,7 @@ def _esds(asc):
     sl = desc(0x06, b"\x02")
     return _fullbox(b"esds", 0, 0, desc(0x03, struct.pack(">H", 1) + b"\x00" + dec_config + sl))
 
-def _mux_mp4(tracks, store, out_path):
+def _mux_mp4(tracks, store, out_path, progress=None):
     """tracks: [{kind,codec,width,height,avcC,asc,channels,sampleRate,
     samples:[(dts_ms,pts_ms,(off,len),keyframe)]}]，样本已在 store 临时文件。"""
     # 样本时间戳统一 90kHz 刻度（TS 原始值）；共同基准扣除，保留音视频起始偏移。
@@ -1009,7 +1003,7 @@ def _mux_mp4(tracks, store, out_path):
                 keys = [i + 1 for i, s in enumerate(samples) if s[3]]
                 if keys and len(keys) < len(samples):
                     stss = _fullbox(b"stss", 0, 0, struct.pack(">I", len(keys)) +
-                                    b"".join(struct.pack(">I", k) for k in keys))
+                                    struct.pack(">%dI" % len(keys), *keys))
             chunks = track.get("chunks") or [(0, samples)]
             stsc_entries = []
             for ci, (window, cs) in enumerate(chunks):
@@ -1018,11 +1012,14 @@ def _mux_mp4(tracks, store, out_path):
                 stsc_entries.append([ci + 1, len(cs)])
             stsc = _fullbox(b"stsc", 0, 0, struct.pack(">I", len(stsc_entries)) +
                             b"".join(struct.pack(">III", c, n, 1) for c, n in stsc_entries))
+            # 样本表批量打包：逐条 struct.pack 在数十万样本时是纯 CPU 浪费。
             stsz = _fullbox(b"stsz", 0, 0, struct.pack(">II", 0, len(samples)) +
-                            b"".join(struct.pack(">I", s[2][1]) for s in samples))
+                            struct.pack(">%dI" % len(samples),
+                                        *[s[2][1] for s in samples]))
             stco = _fullbox(b"co64", 0, 0, struct.pack(">I", len(chunks)) +
-                            b"".join(struct.pack(">Q", mdat_start + chunk_offsets[(ti, w)])
-                                     for w, cs in chunks))
+                            struct.pack(">%dQ" % len(chunks),
+                                        *[mdat_start + chunk_offsets[(ti, w)]
+                                          for w, cs in chunks]))
             dinf = _box(b"dinf", _box(b"dref", struct.pack(">I", 0) + struct.pack(">I", 1) +
                                       _fullbox(b"url ", 0, 1, b"")))
             stbl = _box(b"stbl", stsd + stts + ctts + stss + stsc + stsz + stco)
@@ -1044,7 +1041,9 @@ def _mux_mp4(tracks, store, out_path):
     mdat_header = 16  # 64 位 size
     mdat_start = len(ftyp) + len(moov) + mdat_header
     moov = build_moov(mdat_start)
-    with open(out_path, "wb") as out:
+    store.fh.flush()
+    copied = 0
+    with open(out_path, "wb", buffering=1024 * 1024) as out:
         out.write(ftyp)
         out.write(moov)
         out.write(struct.pack(">I", 1) + b"mdat" + struct.pack(">Q", mdat_size + mdat_header))
@@ -1058,22 +1057,28 @@ def _mux_mp4(tracks, store, out_path):
                         break
                     out.write(data)
                     remaining -= len(data)
+                copied += s[2][1]
+                if progress and mdat_size > 0:
+                    progress(min(1.0, copied / float(mdat_size)))
     return os.path.getsize(out_path)
+
+def _nal_starts(data):
+    # find 跳扫起始码：旧版逐字节 Python 循环扫每个视频样本，
+    # 大文件（GB 级）光扫描就是分钟级，是转封装慢的主因之一。
+    starts = []
+    i = data.find(b"\x00\x00\x01")
+    while i >= 0:
+        if i > 0 and data[i - 1] == 0:
+            starts.append((i - 1, 4))
+        else:
+            starts.append((i, 3))
+        i = data.find(b"\x00\x00\x01", i + 3)
+    return starts
 
 def _annexb_to_avcc(data):
     """Annex-B -> AVCC 长度前缀，顺带抽 SPS/PPS。返回 (avcc_data, sps, pps, keyframe)"""
     nals = []
-    i = 0
-    starts = []
-    while i + 3 <= len(data):
-        if data[i:i + 3] == b"\x00\x00\x01":
-            starts.append((i, 3))
-            i += 3
-        elif i + 4 <= len(data) and data[i:i + 4] == b"\x00\x00\x00\x01":
-            starts.append((i, 4))
-            i += 4
-        else:
-            i += 1
+    starts = _nal_starts(data)
     sps = pps = None
     keyframe = False
     for idx, (pos, sc_len) in enumerate(starts):
@@ -1099,12 +1104,14 @@ def _make_avcc(sps, pps):
             struct.pack(">H", len(sps)) + sps +
             bytes([1]) + struct.pack(">H", len(pps)) + pps)
 
-def _demux_ts(path, store):
+def _demux_ts(path, store, progress=None):
     pmt_pid = None
     streams = {}  # pid -> {kind,codec,buffer,pts,dts}
     tracks = {}
-    with open(path, "rb") as fh:
-        data = fh.read()
+    # 流式分块读：旧版整文件读进内存，GB 级大文件内存爆/被系统杀，
+    # 表现为转封装失败或桥无返回。块长取 188 的整数倍保包对齐。
+    total = os.path.getsize(path)
+    done = [0]
     def flush(pid):
         st = streams.get(pid)
         if not st or not st["buffer"]:
@@ -1154,8 +1161,22 @@ def _demux_ts(path, store):
                 track["samples"].append((pts, pts, store.add(frame), True))
                 pts += dur_ticks
                 pos += frame_len
-    for off in range(0, len(data) - 187, 188):
-        pkt = data[off:off + 188]
+    def packets():
+        carry = b""
+        with open(path, "rb", buffering=1024 * 1024) as fh:
+            while True:
+                chunk = fh.read(188 * 16384)
+                if not chunk:
+                    break
+                buf = carry + chunk
+                usable = len(buf) - (len(buf) % 188)
+                carry = buf[usable:]
+                done[0] += usable
+                if progress and total > 0:
+                    progress(min(1.0, done[0] / float(total)))
+                for off in range(0, usable, 188):
+                    yield buf[off:off + 188]
+    for pkt in packets():
         if pkt[0] != 0x47:
             continue
         pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
@@ -1229,15 +1250,7 @@ def _demux_ts(path, store):
 
 def _annexb_hevc(data):
     nals = []
-    starts = []
-    i = 0
-    while i + 3 <= len(data):
-        if data[i:i + 3] == b"\x00\x00\x01":
-            starts.append((i, 3)); i += 3
-        elif i + 4 <= len(data) and data[i:i + 4] == b"\x00\x00\x00\x01":
-            starts.append((i, 4)); i += 4
-        else:
-            i += 1
+    starts = _nal_starts(data)
     vps = sps = pps = None
     keyframe = False
     for idx, (pos, sc_len) in enumerate(starts):
@@ -1282,8 +1295,22 @@ def _make_hvcc(vps, sps, pps):
 def remux_ts_to_mp4(src_path, out_path):
     tmp_path = out_path + ".samples.tmp"
     store = _SampleStore(tmp_path)
+    # 进度文件：前端轮询显示转封装百分比（大文件分钟级，无进度像卡死）。
+    # 节流到百分比变化才写；失败/完成都删，源文件始终保留待重试。
+    prog_path = out_path + ".remux.progress"
+    last_pct = [-1]
+    def report(frac):
+        pct = int(frac * 100)
+        if pct != last_pct[0]:
+            last_pct[0] = pct
+            try:
+                with open(prog_path, "w") as pf:
+                    pf.write(str(pct))
+            except OSError:
+                pass
     try:
-        tracks = _demux_ts(src_path, store)
+        tracks = _demux_ts(src_path, store,
+                           progress=lambda f: report(f * 0.7))
         video = [t for t in tracks if t["kind"] == "video"]
         if not video or not (video[0].get("avcC") or video[0].get("hvcC")):
             # 失败不留半成品 remux 产物在缓存目录（删除/孤儿清理的残骸来源）
@@ -1294,7 +1321,8 @@ def remux_ts_to_mp4(src_path, out_path):
                     pass
             return {"ok": False, "error": "TS 里没抽到可播视频轨"}
         tracks.sort(key=lambda t: 0 if t["kind"] == "video" else 1)
-        size = _mux_mp4(tracks, store, out_path)
+        size = _mux_mp4(tracks, store, out_path,
+                        progress=lambda f: report(0.7 + f * 0.3))
         duration = 0
         for t in tracks:
             if t["samples"]:
@@ -1317,15 +1345,42 @@ def remux_ts_to_mp4(src_path, out_path):
         return {"ok": False, "error": "TS 换封装失败：%s" % str(exc)[:160]}
     finally:
         store.close()
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
+        for leftover in (tmp_path, prog_path):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
 
 
 
 def _parse_mp4_tracks(path):
-    data = open(path, "rb").read()
+    # 只读 moov 盒：旧版整文件读内存，seek 修复大文件同样爆内存。
+    # stco/co64 里是绝对文件偏移，作为数值保留不受影响。
+    data = b""
+    with open(path, "rb") as fh:
+        file_size = os.fstat(fh.fileno()).st_size
+        pos = 0
+        while pos + 8 <= file_size:
+            fh.seek(pos)
+            head = fh.read(16)
+            if len(head) < 8:
+                break
+            size = struct.unpack(">I", head[0:4])[0]
+            typ = head[4:8]
+            header = 8
+            if size == 1:
+                size = struct.unpack(">Q", head[8:16])[0]; header = 16
+            elif size == 0:
+                size = file_size - pos
+            if size < header or pos + size > file_size:
+                break
+            if typ == b"moov":
+                fh.seek(pos + header)
+                data = fh.read(size - header)
+                break
+            pos += size
+    if not data:
+        raise ValueError("无 moov")
     def boxes(buf, start, end):
         pos = start
         while pos + 8 <= end:
@@ -1345,11 +1400,8 @@ def _parse_mp4_tracks(path):
             if t == typ:
                 return a, b
         return None
-    moov = find(data, 0, len(data), b"moov")
-    if not moov:
-        raise ValueError("无 moov")
     tracks = []
-    for typ, a, b in boxes(data, moov[0], moov[1]):
+    for typ, a, b in boxes(data, 0, len(data)):
         if typ != b"trak":
             continue
         mdia = find(data, a, b, b"mdia")
@@ -1476,6 +1528,12 @@ def repair_mp4_seek(path):
 def main():
     global _REQ_NONCE
     logs=io.StringIO()
+    # 全 payload nonce：每个结果都带回本次 nonce，前端据此确认
+    # 「拿回来的确实是这次调用的结果」，串话一律按协议异常丢弃。
+    # 定义在 try 外：req 解析失败的 except 路径也要能发结果。
+    def _emit(result):
+        result['nonce']=_REQ_NONCE
+        print('VH_RESULT='+_dump(result))
     try:
         # --req=<文件>：参数随命令行传，读完即删。Shell.run 的 queryParameters
         # 在本机会被上一次 Python 调用的环境变量串味（自检 / 抓取的 payload 被
@@ -1505,7 +1563,7 @@ def main():
             timeout_sec=float(req.get('timeout') or 15)
             ua=(req.get('http') or {}).get('ua') or DEFAULT_UA
             result={'ok':True,'data':{'text':_fetch_text(url,timeout_sec,ua)},'logs':'','reused':False}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 后台保活小窗素材落盘：视频以 base64 文本随仓库分发（文本快照进不了二进制），
         # 前端把 .b64 写到 App 根目录后调这里解码成 .mp4。两条路径都必须落在
@@ -1522,7 +1580,7 @@ def main():
             with open(dst,'wb') as f:
                 f.write(raw)
             result={'ok':True,'data':{'size':len(raw)},'logs':'','reused':False}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         if req.get('operation')=='remuxTsCache':
             p=os.path.realpath(str(req['args'][0]))
@@ -1533,7 +1591,7 @@ def main():
             if r.get('ok'):
                 r['path']=out
             result={'ok':True,'data':r,'logs':'','reused':False,'nonce':_REQ_NONCE}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         if req.get('operation')=='repairMp4Seek':
             p=os.path.realpath(str(req['args'][0]))
@@ -1541,7 +1599,7 @@ def main():
                 raise ValueError('路径不合法')
             r=repair_mp4_seek(p)
             result={'ok':True,'data':r,'logs':'','reused':False,'nonce':_REQ_NONCE}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # PikPak 缓存校验：大小、文件头、moov 时长与轨道编码（路径限 allowDirs）。
         # PikPak 缓存文件校验（短调用）：stat 实际大小 + MP4 顶层盒子走查找 moov，
@@ -1620,7 +1678,7 @@ def main():
             result={'ok':True,'data':{'size':size,'headHex':head.hex(),'hasMoov':has_moov,
                 'hasFtyp':has_ftyp,'duration':duration,'codecs':codecs,'tracks':tracks,
                 'container':'ts' if is_ts else ''},'logs':'','reused':False,'nonce':_REQ_NONCE}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 源文件自检：确认每个源「读得到」。覆盖安装后源可能搬家或权限变化，
         # 用户只看到「一搜全失败」；这个操作把真实原因（不在白名单 / 不存在 / 打不开）直接列出来。
@@ -1641,7 +1699,7 @@ def main():
                     bad.append({'path':str(item),'reason':type(e).__name__+': '+str(e)[:90]})
             roots=[os.path.realpath(os.path.join(ROOT,'sources'))]+list(_EXTRA_SRC_ROOTS)
             result={'ok':True,'data':{'checked':len(paths),'bad':bad,'roots':roots},'logs':'','reused':False}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 批量抓取：一次 Python 进程内并发拉多个 URL。
         # 展开几百个订阅时逐个起进程会慢到分钟级（iOS 上每次启动开销很大）。
@@ -1659,7 +1717,7 @@ def main():
             else:
                 pairs=[]
             result={'ok':True,'data':{'texts':[p[0] for p in pairs],'errors':[p[1] for p in pairs]},'logs':'','reused':False}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 线程盘点：解释器是跨 runFile 存活，上一批的守护线程若还卡在 socket 上，
         # 下一次调用建线程就会跟它们抢 iOS 的线程名额。前端靠这个操作决定「等多久
@@ -1669,7 +1727,7 @@ def main():
             result={'ok':True,'data':{'active':len(alive),
                                       'search':sum(1 for n in alive if n.startswith('vh-search')),
                                       'names':alive[:20]},'logs':'','reused':False}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 流式通道自检：只往指定文件写两条阶段标记，不加载任何源、不发任何请求。
         # 真机上「整批 40s 通 0」到底是写盘惹的祸，还是搜索/线程本身，靠这一下分开。
@@ -1688,7 +1746,7 @@ def main():
             except Exception as e:
                 err=type(e).__name__+': '+str(e)[:160]
             result={'ok':True,'data':{'path':p or '','written':written,'error':err},'logs':'','reused':False}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 批量搜索：一次 Python 进程内加载多源并并发搜索。
         # 全源搜索若每源各起一次 Python.runFile，上百个源要冷启动上百次（iOS 极慢）。
@@ -1726,7 +1784,7 @@ def main():
             with contextlib.redirect_stdout(buf):
                 items=_batch_search_deadline(paths,key,http,conc,budget,live) if paths else []
             result={'ok':True,'data':{'results':items,'stats':_BATCH_STATS},'logs':buf.getvalue()[-4000:],'reused':False,'nonce':_REQ_NONCE}
-            print('VH_RESULT='+_dump(result))
+            _emit(result)
             return
         # 校验落在允许的源目录内（项目 sources/ + 前端传的持久目录）。
         path=os.path.realpath(req['sourcePath'])
@@ -1871,7 +1929,7 @@ def main():
         result={'ok':True,'data':data,'logs':logs.getvalue()[-4000:],'reused':reused}
     except Exception as e:
         result={'ok':False,'error':type(e).__name__+': '+str(e),'logs':logs.getvalue()[-4000:]}
-    print('VH_RESULT='+_dump(result))
+    _emit(result)
 
 # ============ 苹果CMS v10（MacCMS）适配层 ============
 # CMS 协议映射：

@@ -37,6 +37,9 @@ pikpakFavShareUrl,
 removePikPakFavorite,
 sanitizePikPakFavList,
 togglePikPakFavorite,
+togglePikPakPin,
+createPikPakLevelCache,
+pikpakLevelCacheKey,
 PikPakQueueTask,
 createPikPakTaskQueue,
 baseCacheKey,
@@ -54,7 +57,13 @@ cacheTaskKeyFor,
 monotonicCacheProgress,
 bestCacheEntryByBaseKey,
 completeCacheByFileId,
-orderCacheTasksActiveFirst
+orderCacheTasksActiveFirst,
+orderCacheCandidates,
+cacheCandidatePlayable,
+planChainSwitch,
+pickFreshChainAfterLimit,
+predictCacheLimit,
+TRANSCODED_CHAIN_LIMIT_BYTES
 } from './pikpak_cache'
 import {
 activateVpAudioSession,
@@ -86,16 +95,20 @@ updatePikPakCacheThumb,
 extractPikPakCover,
 loadPikPakCacheTaskTable,
 savePikPakCacheTaskTable,
-reconcilePikPakCacheTasks
+reconcilePikPakCacheTasks,
+probePikPakCandidateTotal
 } from './pikpak_host'
 const G: any = globalThis as any;
 // 统一视觉语言（仿音乐模块）：主色与 music_view/index 对齐为紫，
 // 次要色/轨道色同规格；玻璃卡片圆角 20、胶囊 999、标题 19 粗 + 12 灰副标题。
-const ACCENT = "#7C5CFF";
+const ACCENT: any = { light: "#6A4AE0", dark: "#A78BFA" };
+const ACCENT_BG = "#6A4AE0";
 const PRIMARY: any = { light: "#111111", dark: "#FFFFFF" };
-const SECONDARY: any = { light: "#6B7280", dark: "#9CA3AF" };
+const SECONDARY: any = { light: "#5B6472", dark: "#9CA3AF" };
 const TRACK: any = { light: "#E9E9EE", dark: "#2C2C30" };
 const BUTTON_BG = { light: "#E9E9EE", dark: "#2C2C30" };
+// 状态文字色同 index 口径：浅色深档达 4.5:1，dark 系统色等效值。
+const STATUS: any = { systemOrange: { light: "#C93400", dark: "#FF9F0A" }, systemGreen: { light: "#1F7A33", dark: "#30D158" }, systemRed: { light: "#D70015", dark: "#FF453A" } };
 function deviceWidth(): number {
 try {
 const d = G.Device;
@@ -124,10 +137,10 @@ function vpGuarded(fn: () => void): () => void {
 return () => { if (Date.now() >= Number((globalThis as any).__vpSwipeSuppressUntil || 0)) fn(); };
 }
 function ActionButton(props: { title: string; systemImage?: string; prominent?: boolean;
-destructive?: boolean; disabled?: boolean; width?: number; action: () => void;
+destructive?: boolean; disabled?: boolean; width?: number; compact?: boolean; action: () => void;
 accessibilityLabel?: string; selected?: boolean }) {
-const tint = props.disabled ? SECONDARY : props.prominent ? "#FFFFFF" : props.destructive ? "systemRed" : ACCENT;
-const bg = props.prominent && !props.disabled ? ACCENT : BUTTON_BG;
+const tint = props.disabled ? SECONDARY : props.prominent ? "#FFFFFF" : props.destructive ? STATUS.systemRed : ACCENT;
+const bg = props.prominent && !props.disabled ? ACCENT_BG : BUTTON_BG;
 // 触控反馈与 index 同口径：borderless 按下变暗（plain 无高亮像没点中），
 // 标签栈 contentShape="rect" 整框命中（透明区/Spacer 默认不命中）。
 return (
@@ -142,13 +155,13 @@ action={vpGuarded(props.action)}
 <HStack
 alignment="center"
 spacing={4}
-frame={{ width: props.width || actionButtonWidth(), height: 44 }}
+frame={{ width: props.width || actionButtonWidth(), height: props.compact ? 34 : 44 }}
 contentShape="rect"
-background={{ style: bg, shape: { type: "rect", cornerRadius: 20 } } as any}
+background={{ style: bg, shape: { type: "rect", cornerRadius: props.compact ? 17 : 20 } } as any}
 >
 <Spacer />
 {props.systemImage ? <Image systemName={props.systemImage} foregroundStyle={tint} /> : null}
-{props.title ? <Text font="footnote" foregroundStyle={tint} lineLimit={1}>{props.title}</Text> : null}
+{props.title ? <Text font="footnote" foregroundStyle={tint} lineLimit={1} fixedSize={{ horizontal: true, vertical: false }} layoutPriority={1}>{props.title}</Text> : null}
 <Spacer />
 </HStack>
 </Button>
@@ -165,12 +178,12 @@ return (
 }
 function StatusRow(props: any) {
 if (!props.text) return null;
-const color = props.color || SECONDARY;
+const color = (props.color && STATUS[props.color]) || props.color || SECONDARY;
 return (
 <HStack alignment="top" spacing={8}>
 {props.busy ? <ProgressView progressViewStyle="circular" />
-: <Image systemName={props.icon} foregroundStyle={color} />}
-<Text font="footnote" foregroundStyle={color} lineLimit={3}>{props.text}</Text>
+: <Image systemName={props.icon} foregroundStyle={color} accessibilityHidden={true} />}
+<Text font="footnote" foregroundStyle={color}>{props.text}</Text>
 <Spacer />
 {props.onClose ? (
 <Button buttonStyle="borderless" accessibilityLabel="关闭提示" action={props.onClose}>
@@ -206,7 +219,7 @@ function SearchField(props: any) {
 return (
 <HStack spacing={8} padding={{ horizontal: 16, vertical: 0 }} frame={{ height: 44 }}
 glassEffect={{ type: "rect", cornerRadius: 999 } as any}>
-<Image systemName="magnifyingglass" foregroundStyle={SECONDARY} />
+<Image systemName="magnifyingglass" foregroundStyle={SECONDARY} accessibilityHidden={true} />
 <TextField title={props.title} value={props.value} onChanged={props.onChanged} />
 {props.value ? (
 <Button buttonStyle="borderless" accessibilityLabel="清除筛选" action={props.onClear}>
@@ -224,7 +237,7 @@ const pct = Math.max(0, Math.min(100, Number(props.pct || 0)));
 const w = props.width || Math.max(140, Math.min(deviceWidth(), 760) - 72);
 const fill = pct > 0 ? Math.max(8, Math.round((w * pct) / 100)) : 0;
 return (
-<ZStack alignment="leading">
+<ZStack alignment="leading" accessibilityElement="combine" accessibilityLabel={props.label || "进度"} accessibilityValue={String(Math.round(pct)) + "%"}>
 <VStack frame={{ width: w, height: 6 }}
 background={{ style: TRACK, shape: { type: "rect", cornerRadius: 999 } } as any}>
 <Text font={1} opacity={0} accessibilityHidden={true}>.</Text>
@@ -250,24 +263,24 @@ const img = props.cover
 return img || (
 <VStack frame={{ width: props.w, height: props.h }}
 background={{ style: TRACK, shape: { type: "rect", cornerRadius: 12 } } as any}>
-<Image systemName={props.icon} foregroundStyle={SECONDARY} />
+<Image systemName={props.icon} foregroundStyle={SECONDARY} accessibilityHidden={true} />
 </VStack>
 );
 }
+// 缓存行固定行高（与封面同高 84）：标题一行溢出省略、一行大小/时长，
+// 播放/删除等小按钮在大小/时长行下方横排，不再把行撑高。
 function CacheRow(props: any) {
 return (
-<VStack alignment="leading" spacing={8}>
-<HStack alignment="top" spacing={10}>
+<HStack alignment="center" spacing={10} frame={{ height: props.h }}>
 <Thumb url={props.thumb} cover={props.cover} icon="play.rectangle" w={props.w} h={props.h} />
-<VStack alignment="leading" spacing={4}>
-<Text font="subheadline" fontWeight="semibold" foregroundStyle={PRIMARY}>{props.name}</Text>
-<Text font="caption" foregroundStyle={props.metaColor || SECONDARY}>{props.meta}</Text>
-<HStack spacing={10}>{props.children}</HStack>
+<VStack alignment="leading" spacing={2} frame={{ height: props.h }}>
+<Text font="subheadline" fontWeight="semibold" foregroundStyle={PRIMARY} lineLimit={1}>{props.name}</Text>
+<Text font="caption" foregroundStyle={(props.metaColor && STATUS[props.metaColor]) || props.metaColor || SECONDARY} lineLimit={1}>{props.meta}</Text>
+{props.pct != null ? <ProgressBar pct={props.pct} color={props.barColor} width={168} /> : null}
+<HStack spacing={8}>{props.children}</HStack>
 </VStack>
 <Spacer />
 </HStack>
-{props.pct != null ? <ProgressBar pct={props.pct} color={props.barColor} /> : null}
-</VStack>
 );
 }
 function storeGet<T>(key: string, fallback: T): T {
@@ -289,7 +302,7 @@ type CacheTask = PikPakQueueTask<CachePayload>;
 // 口径单一），排队任务可预解析直链（上限 2），轮到下载时直接开下；
 // 预解析结果超过 10 分钟视为过期，下载前重新解析，不拿旧直链硬下。
 const MAX_PARALLEL_CACHE = 1;
-const MAX_PRE_RESOLVE = 2;
+const MAX_PRE_RESOLVE = 1;
 const PRE_RESOLVE_TTL_MS = 10 * 60 * 1000;
 const viewHooks = { diag: (text: string) => {}, keeperStart: () => {}, keeperStop: () => {},
 onTasks: (tasks: CacheTask[]) => {}, onNotice: (text: string) => {},
@@ -298,6 +311,24 @@ onPlay: (path: string, name: string) => {}, onCacheChanged: () => {},
 // 不许被 notified 吞掉，留到回文件页时补发一次（见组件内 effect）。
 mounted: false, noticeVisible: false };
 let playIntentKey = "";
+// 链接层级会话缓存：只存内存不落盘，打开过的根目录/文件夹层级
+// 后退/再进入直接命中。关脚本清理：模块级登记 shutdown（不随组件
+// 卸载注销——离开抽屉组件会卸载、缓存还要留给再进入；只认关脚本）。
+// 进程退出内存本身释放，shutdown 再显式 clear 双保险防不清。
+type PikLevelEntry = { ref: ShareRef; client: PikPakShareClient; files: ShareFile[]; nextPage: string };
+const pikLevelCache = createPikPakLevelCache<PikLevelEntry>({ ttlMs: 15 * 60 * 1000, maxEntries: 60 });
+registerVpShutdown(() => { pikLevelCache.clear(); });
+// 播放/浏览会话快照（内存）：跳播放器要换 List key 重建回顶部，
+// 宿主可能连带重挂本组件；快照让重挂后播放与浏览层级原样恢复，
+// 播放器本体也放模块级单例，重挂不新建不释放。关脚本 shutdown 清。
+let pikPlayerSingleton: any = null;
+const pikSession: { playing: { path: string; name: string } | null; currentRef: ShareRef | null;
+stack: FolderLevel[]; files: ShareFile[]; nextPage: string; resultOrigin: string } =
+{ playing: null, currentRef: null, stack: [], files: [], nextPage: "", resultOrigin: "files" };
+registerVpShutdown(() => {
+pikSession.playing = null; pikSession.currentRef = null; pikSession.stack = [];
+pikSession.files = []; pikSession.nextPage = ""; pikSession.resultOrigin = "files";
+});
 // 已缓存视频点击后先异步校验才播放/转缓存：校验期间的重复点击
 // 按取消处理。否则两次校验先后返回、第一个任务又恰好快速结束时，
 // 第二次会再起一个同视频任务（队列去重只挡同时在跑的）。
@@ -309,6 +340,15 @@ const cacheVerifyCancelled = new Set<string>();
 const diagTiming = createDiagTimingGate({
 emit: (text) => viewHooks.diag(text), minIntervalMs: 5000, slowMs: 800,
 });
+// 结构化缓存诊断：一行说清链/字节/状态/动作，用户发日志即可定位，
+// 不带文件名/链接/标识（pushDiag 侧再统一去敏兜底）。
+function cacheDiag(action: string, chain: string, completed: number,
+total: number, extra: string): void {
+viewHooks.diag("[缓存] 动作=" + action + " 链=" + (chain || "未知") +
+" 字节=" + String(Math.max(0, Math.round(completed || 0))) + "/" +
+(total > 0 ? String(Math.round(total)) : "未知") +
+(extra ? " " + extra : ""));
+}
 let cacheQueue: ReturnType<typeof createPikPakTaskQueue<CachePayload>> | null = null;
 let cacheRestoreStarted = false;
 let cacheRestoring = false;
@@ -339,6 +379,12 @@ updatedAt: Date.now(), notified: p.notified,
 });
 savePikPakCacheTaskTable({ tasks, generations: queue.generations() });
 }
+// 关脚本时任务表立刻落盘：2 秒节流窗内的进度/状态不能丢，
+// 否则重启对账按旧表恢复（已删任务复活/进度倒退）。
+registerVpShutdown(() => {
+if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+persistCacheTasksNow();
+});
 function persistCacheTasksSoon(): void {
 const now = Date.now();
 if (now - lastPersistAt >= 2000) { persistCacheTasksNow(); return; }
@@ -465,7 +511,8 @@ return candidates;
 viewHooks.keeperStop();
 }
 }
-// 排队预解析调度：单下载之外最多 2 个排队任务提前解析，
+// 排队预解析调度：单下载之外最多 1 个排队任务提前解析（并发克制：
+// 预解析与下载同打解析接口，2 并发易触发限流连带下载被拦），
 // 解析完回排队阶段等下载槽；预解析失败不判任务失败，
 // 轮到下载时再解析一次（可能是瞬时网络问题），原因先记下。
 let preResolveActive = 0;
@@ -489,7 +536,7 @@ continue;
 }
 preResolveActive++;
 task.payload.preState = "resolving";
-setTaskPhase(task, generation, "resolving");
+try { setTaskPhase(task, generation, "resolving"); } catch (e) {}
 task.payload.prePromise = (async () => {
 try {
 const candidates = await resolveCacheCandidates(task, generation);
@@ -509,8 +556,9 @@ task.payload.name + "：" + task.payload.preError.slice(0, 100));
 preResolveActive--;
 if (queue.isCurrent(task.id, generation))
 task.payload.prePromise = null;
-pumpPreResolve();
-queue.notify();
+// pump/notify 抛错不许卡预解析队列（finally 里再包一层）。
+try { pumpPreResolve(); } catch (e) {}
+try { queue.notify(); } catch (e) {}
 }
 })();
 }
@@ -547,14 +595,9 @@ client = task.payload.preClient;
 if (!current() || !candidates || !client)
 throw new Error("已取消缓存。");
 if (!candidates.length) throw new Error("这个文件没有可用直链，分享可能已失效。");
-const pickFrom = (list: any[], wantTranscoded: boolean) => {
-const o = list.find((c) => c.quality === "origin");
-const t = list.find((c) => c.quality === "transcoded" && c.codecPlayable) ||
-list.find((c) => c.quality === "transcoded" && c.avSupported);
-if (wantTranscoded) return t || o || list[0];
-return o && o.avSupported ? o : t || o || list[0];
-};
-if (!candidates.some((c) => c.avSupported)) {
+// 选链口径在纯层 orderCacheCandidates：转码优先、大文件原画沉底
+// 只作兜底（原画单链字节上限真机坐实），转码 TS 按可封装算可播。
+if (!candidates.some((c) => cacheCandidatePlayable(c))) {
 viewHooks.diag("PikPak 无可播链：" + candidates.map((c) => c.label + "/" + (c.codec || "未知编码")).join("、"));
 throw new Error("没有系统播放器可播的链（转码档编码均不支持），不缓存假装完成。");
 }
@@ -576,7 +619,10 @@ String(task.payload.completed) + " 字节。");
 const expected = picked.quality === "origin" ? file.size : 0;
 if (!picked.avSupported && current())
 viewHooks.onNotice("该文件容器/编码系统播放器可能不支持，缓存后仍打不开属格式问题。");
-viewHooks.diag("PikPak 缓存播放选链：" + picked.label + " " + picked.container + " 编码 " + (picked.codec || "未知") + "，原时长 " + (file.duration ? Math.round(file.duration) + " 秒" : "未知"));
+cacheDiag("选链", picked.label, task.payload.completed, 0,
+"容器=" + picked.container + " 编码=" + (picked.codec || "未知") +
+" 文件字节=" + String(file.size || 0) + " 时长秒=" +
+(file.duration ? String(Math.round(file.duration)) : "未知"));
 let speedBytes = task.payload.completed;
 let speedAt = Date.now();
 return downloadPikPakCached({
@@ -619,12 +665,15 @@ speedAt = now;
 }
 // 百分比与字节同口径只进不退（总大小未知时宿主 fraction 可能回退；
 // 换链时 attempt 已把 fraction 重置为 null，不受此限）。
+// 转封装阶段 fraction 是封装百分比（从 0 起），不与下载进度取 max，
+// 否则永远停在 100% 看不出封装进展。
 task.payload.fraction = p.fraction == null ? task.payload.fraction :
+task.phase === "remuxing" ? p.fraction :
 Math.max(task.payload.fraction || 0, p.fraction);
 task.payload.completed = completed;
 task.payload.total = p.totalBytes;
 task.payload.resumed = p.resumedBytes;
-if (now - lastNotify >= 400 || p.fraction === 1) {
+if (now - lastNotify >= 1000 || p.fraction === 1) {
 lastNotify = now;
 queue.notify();
 persistCacheTasksSoon();
@@ -632,25 +681,85 @@ persistCacheTasksSoon();
 },
 });
 };
-const picked = pickFrom(candidates, true) || candidates[0];
-const ordered = [picked].concat(candidates.filter((c) => c !== picked));
+let ordered = orderCacheCandidates(candidates, file.size);
+// 大文件限额预判：转码链约 364MB、原画约 906MB 处真机精确被拒，
+// 下载前探各可播候选链总大小（原画总大小即文件大小，不另探），
+// 全超限且无更低清晰度链时直接报错，不久等下载到上限才失败；
+// 有未超限链排到最前先走它。总大小探不到不判死，照常尝试。
+if ((file.size || 0) > TRANSCODED_CHAIN_LIMIT_BYTES) {
+const playable = ordered.filter((c) => cacheCandidatePlayable(c));
+const entries: { candidate: any; total: number }[] = [];
+for (const c of playable) {
+if (!current()) throw new Error("已取消缓存。");
+const total = c.quality === "origin" ? (file.size || 0) :
+await probePikPakCandidateTotal(c.url, file.name, viewHooks.diag);
+entries.push({ candidate: c, total });
+}
+const pred = predictCacheLimit(entries);
+cacheDiag("限额预判", pred.ordered.length ? pred.ordered[0].label : "",
+0, file.size || 0, "超限链=" + pred.over.map((o) =>
+o.label + " " + String(o.total) + "/" + String(o.limit)).join(",") +
+" 拦截=" + (pred.blocked ? "是" : "否"));
+if (pred.blocked) {
+const err: any = new Error("大文件缓存预判限额：" +
+pred.over.map((o) => o.label + "链约 " + formatSize(o.total) +
+" 超过单链上限约 " + formatSize(o.limit)).join("；") +
+"，预计下载到上限处会被服务端拒绝，已直接停止避免久等。" +
+"无更低清晰度链可换，请换一个分享链接再缓存。");
+err.singleLinkLimit = true;
+throw err;
+}
+ordered = pred.ordered.concat(
+ordered.filter((c) => !cacheCandidatePlayable(c)));
+}
 let path = "";
 let lastErr: any = null;
+let freshRetried = false;
+const triedChains = new Set<string>();
 for (let i = 0; i < ordered.length; i++) {
 if (!current()) throw new Error("已取消缓存。");
+triedChains.add(chainIdFor(ordered[i].quality, ordered[i].height || 0));
 try {
 path = await attempt(ordered[i], i > 0);
 lastErr = null;
 break;
 } catch (e) {
 lastErr = e;
-const switchable = e && ((e as any).singleLinkLimit || (e as any).badHead || (e as any).preview || (e as any).codecUnsupported);
-if (!switchable || !current() || i + 1 >= ordered.length) throw e;
+const plan = current() ? planChainSwitch(e, ordered[i].quality,
+i + 1 < ordered.length, freshRetried) : "fail";
+if (plan === "fail") throw e;
 setTaskPhase(task, generation, "resolving");
-viewHooks.diag(
-"PikPak " + ordered[i].label + "链不可用（" +
-String((e as any)?.message || e) + "），自动换链：" + ordered[i + 1].label + "。"
-);
+if (plan === "fresh-other") {
+// 任一链撞单链限额且候选耗尽（转码 852p 约 364MB 处同样被拒）：
+// 重新解析新鲜候选，优先没试过的其他清晰度转码链（体积小更
+// 可能下完），其次没试过的原画；都没有才同链新授权等待 20 秒
+// 后从断点重试一次（授权窗口可能随时间恢复）。只做一轮。
+freshRetried = true;
+cacheDiag("限额换链", ordered[i].label, task.payload.completed,
+task.payload.total || 0, "状态=" + String((e as any)?.httpStatus || 416) +
+" 已试链=" + Array.from(triedChains).join(","));
+let fresh: any[] = [];
+try { fresh = await client.playbackCandidates(file); } catch (err) {}
+if (!current()) throw new Error("已取消缓存。");
+const next = pickFreshChainAfterLimit(fresh, triedChains, file.size);
+if (!next) {
+const err: any = e;
+err.message = "单链字节限额：已试链均在同一字节处被服务端拒绝" +
+"（新授权同上限），且无更低清晰度链可换。断点已保留，" +
+"请换一个分享链接再缓存，或稍后点续传重试。";
+throw err;
+}
+ordered.push(next);
+cacheDiag("换链", next.label, 0, 0,
+"原因=单链限额 未试链");
+viewHooks.onNotice("当前链限额，自动换链缓存：" + file.name);
+viewHooks.onCacheChanged();
+continue;
+}
+cacheDiag("换链", ordered[i + 1].label, task.payload.completed,
+task.payload.total || 0, "原因=" +
+String((e as any)?.kind || ((e as any)?.singleLinkLimit ? "单链限额" : "不可用")) +
+" 状态=" + String((e as any)?.httpStatus || "无"));
 viewHooks.onNotice("当前链不可用，自动换链缓存：" + file.name);
 viewHooks.onCacheChanged();
 }
@@ -674,7 +783,7 @@ void extractPikPakCover(doneEntry, viewHooks.diag).then((c) => {
 if (c && queue.generationOf(task.id) === generation)
 viewHooks.onCacheChanged();
 });
-viewHooks.diag("PikPak 缓存完成：" + file.name);
+cacheDiag("完成", task.payload.chainLabel, task.payload.completed, task.payload.total || 0, "");
 if (!task.payload.notified) {
 if (playIntentKey === task.id && viewHooks.mounted) {
 task.payload.notified = true;
@@ -713,7 +822,10 @@ String(task.payload.total || "未知") + " 字节，旧代次回调已丢弃。"
 queue.notify();
 } else {
 task.payload.speed = 0;
-viewHooks.diag("PikPak 缓存失败：" + file.name + "：" + String((e as any)?.message || e));
+cacheDiag("失败", task.payload.chainLabel, task.payload.completed,
+task.payload.total || 0, "状态=" + String((e as any)?.httpStatus || "无") +
+" 类型=" + String((e as any)?.kind || ((e as any)?.singleLinkLimit ? "单链限额" : "其他")) +
+" 原因=" + String((e as any)?.message || e).slice(0, 160));
 viewHooks.onNotice("缓存失败：" + file.name + "（" + String((e as any)?.message || e) + "）");
 }
 throw e;
@@ -730,6 +842,12 @@ keeperStop: () => void;
 // 抽屉子 tab：files 文件 / favs 收藏 / cache 缓存；单实例按此过滤区块，浏览与缓存状态不丢。
 section?: string;
 onExportBackup?: () => void;
+exportBusy?: boolean;
+// 抽屉是否打开：非 active 时任务回调只暂存不重渲染，隐藏层只留播放器。
+active?: boolean;
+// 起播前同步 claim（组合根仲裁）：auto=true 为缓存完成/校验完成
+// 自动播，其他模块在播时让行返回 false；手动点播独占暂停其余三路。
+onClaimPlayback?: (auto: boolean) => boolean;
 onPlaybackState?: (v: boolean) => void;
 // 实际出声态上抛（playing/waiting）：原生控制条续播没有 JS 回调，
 // 靠轮询跃迁判读，供组合根做跨模块互斥仲裁。
@@ -775,7 +893,11 @@ return "缓存失败：" + task.error + (chain ? " · " + chain : "") +
 }
 export function PikPakView(props: PikPakViewProps) {
 const [input, setInput] = useState("");
-const [busy, setBusy] = useState(false);
+const [busy, setBusyState] = useState(false);
+// busy ref 镜像：宿主可能保留旧 action 闭包，只读 state 双击可并发
+// 两次 openShare 层级错乱。入口判读走 ref，置位同步写 ref。
+const busyRef = useRef(false);
+function setBusy(v: boolean) { busyRef.current = v; setBusyState(v); }
 // 收藏链接打开中：记录正在打开的收藏 key，行内转圈 + 「打开中…」。
 // 此前 busy 状态行只挂在文件页，收藏 tab 点开链接毫无提示（真机反馈）。
 // ref 同步存最新值防重复点：宿主可能保留旧 action 闭包，busy 状态读不到最新。
@@ -788,29 +910,38 @@ const [openingFolder, setOpeningFolder] = useState("");
 const openingFolderRef = useRef("");
 function setOpeningFolderAll(id: string) { openingFolderRef.current = id; setOpeningFolder(id); }
 const [error, setError] = useState("");
-const [notice, setNotice] = useState("");
-const [currentRef, setCurrentRef] = useState<ShareRef | null>(null);
-const [stack, setStack] = useState<FolderLevel[]>([]);
+const [notice, setNoticeRaw] = useState("");
+const [noticeSection, setNoticeSection] = useState("");
+const sectionRef = useRef(props.section || "");
+sectionRef.current = props.section || "";
+function setNotice(v: string) { setNoticeSection(sectionRef.current); setNoticeRaw(v); }
+const noticeHere = notice && (!props.section || noticeSection === props.section || noticeSection === "") ? notice : "";
+const [currentRef, setCurrentRef] = useState<ShareRef | null>(pikSession.currentRef);
+const [stack, setStack] = useState<FolderLevel[]>(pikSession.stack);
 // 浏览栈镜像 ref：宿主可能保留同 key 元素首次渲染的 action 闭包，
 // 返回按钮闭包里的 stack 停在根目录（length=1）就会每次直接回文件页、
 // 不逐级回退（真机）。进/退目录一律读 stackRef 最新值并同步更新。
-const stackRef = useRef<FolderLevel[]>([]);
+const stackRef = useRef<FolderLevel[]>(pikSession.stack);
 function setStackAll(next: FolderLevel[]) { stackRef.current = next; setStack(next); }
 // 结果页来源子 tab（files/favs）：收藏点开分享就在收藏内打开，
 // 不跳文件子 tab；切换子 tab 只隐藏结果页，浏览栈/层级保留，
 // 切回来源子 tab 仍在原层级；退到最底层回来源列表（收藏列表/
 // 文件输入页）。state 供渲染判定，ref 供旧 action 闭包读最新值。
-const [resultOrigin, setResultOrigin] = useState("files");
-const resultOriginRef = useRef("files");
+const [resultOrigin, setResultOrigin] = useState(pikSession.resultOrigin);
+const resultOriginRef = useRef(pikSession.resultOrigin);
 function setResultOriginAll(origin: string) { resultOriginRef.current = origin; setResultOrigin(origin); }
-const [files, setFiles] = useState<ShareFile[]>([]);
-const [nextPage, setNextPage] = useState("");
+const [files, setFiles] = useState<ShareFile[]>(pikSession.files);
+const [nextPage, setNextPage] = useState(pikSession.nextPage);
 const [favs, setFavs] = useState<PikPakFavItem[]>(() =>
 sanitizePikPakFavList(storeGet("vpPikpakFavs", []))
 );
-const [playing, setPlaying] = useState<{ path: string; name: string } | null>(null);
+const [playing, setPlaying] = useState<{ path: string; name: string } | null>(pikSession.playing);
 // shutdown handler 只登记一次，闭包 playing 恒为初值；走 ref 镜像判播放中。
 const playingRef = useRef<any>(null); playingRef.current = playing;
+// 会话快照同步（渲染期写内存对象，不触发渲染）：List 重建重挂时恢复。
+pikSession.playing = playing; pikSession.currentRef = currentRef;
+pikSession.stack = stack; pikSession.files = files;
+pikSession.nextPage = nextPage; pikSession.resultOrigin = resultOrigin;
 // 其他软件占用音频时是否自动恢复：中断前在播/缓冲才置真，关闭播放清掉。
 const interruptedResumeRef = useRef(false);
 const audioWatchCancelRef = useRef<null | (() => void)>(null);
@@ -827,6 +958,8 @@ const [videoOnly, setVideoOnly] = useState(false);
 const [fileFilter, setFileFilter] = useState("");
 const [favFilter, setFavFilter] = useState("");
 const [confirmClear, setConfirmClear] = useState(false);
+// 单条缓存删除二次确认（HIG 破坏性操作）：首点变「确认删除」，再点才删大文件。
+const [confirmDelete, setConfirmDelete] = useState("");
 // 大列表增量渲染窗口（文件/收藏/缓存各一份，互不串扰）：首屏上限，
 // 点「显示更多」补齐；换目录/改筛选时文件窗口重置（见下方 effect）。
 const [fileShown, setFileShown] = useState(LIST_WINDOW_FIRST);
@@ -839,18 +972,20 @@ const tasksFlushAtRef = useRef(0);
 const tasksPendingRef = useRef<CacheTask[] | null>(null);
 const tasksTimerRef = useRef<any>(null);
 const clientRef = useRef<PikPakShareClient | null>(null);
-const playerRef = useRef<any>(null);
 const playTokenRef = useRef(0);
-if (!playerRef.current) playerRef.current = new (G.AVPlayer as any)();
-const player = playerRef.current;
+if (!pikPlayerSingleton) pikPlayerSingleton = new (G.AVPlayer as any)();
+const player = pikPlayerSingleton;
 const pipStatus = useObservable<PIPStatus>();
 // 关闭时先禁 PiP 并卸载播放器视图等系统收窗，下次播放恢复（同 index 口径）。
 const [pipAllowed, setPipAllowed] = useState(true);
-const pauseSignalRef = useRef(0);
+const pauseSignalRef = useRef(props.pauseSignal || 0);
 useEffect(() => {
 const sig = props.pauseSignal || 0;
 if (!sig || sig === pauseSignalRef.current) return;
 pauseSignalRef.current = sig;
+// 清待起播意图必须在早退前：还没起播（缓存中）时其他模块起播，
+// 缓存完成不许再自动播抢回来。诊断只在真播时记（下方）。
+playIntentKey = "";
 if (!playingRef.current) return;
 interruptedResumeRef.current = false;
 if (audioWatchCancelRef.current) { audioWatchCancelRef.current(); audioWatchCancelRef.current = null; }
@@ -868,7 +1003,7 @@ audibleRef.current = audible;
 try { props.onAudibleState?.(audible); } catch (e) {}
 }
 try { player.onTimeControlStatusChanged = (st: string) => { try { reportAudible(st); } catch (e) {} }; } catch (e) {}
-const t = setInterval(() => { reportAudible(player.timeControlStatus); }, 500);
+const t = setInterval(() => { if (playingRef.current) reportAudible(player.timeControlStatus); }, 500);
 return () => { clearInterval(t); try { player.onTimeControlStatusChanged = undefined; } catch (e) {} };
 }, []);
 const favsRef = useRef<PikPakFavItem[]>(favs);
@@ -877,9 +1012,17 @@ const favMetaTriedRef = useRef<Set<string>>(new Set());
 // 操作反馈瞬时化：notice 6 秒后自动收起（可点清除钮立即关）；error 保留到下一次操作。
 useEffect(() => { setFileShown(LIST_WINDOW_FIRST); }, [stack, fileFilter, videoOnly]);
 useEffect(() => { setFavShownCount(LIST_WINDOW_FIRST); }, [favFilter]);
+// 切子 tab 清提醒：提醒只属于产生它的当前子 tab，不跨 tab 残留。
+useEffect(() => { setNotice(""); setError(""); }, [props.section]);
+useEffect(() => {
+if (props.active === false) return;
+const pending = tasksPendingRef.current;
+tasksPendingRef.current = null;
+setTasks(pending || getCacheQueue().list());
+}, [props.active]);
 useEffect(() => {
 if (!notice) return;
-const t = setTimeout(() => setNotice((cur: string) => (cur === notice ? "" : cur)), 6000);
+const t = setTimeout(() => setNoticeRaw((cur: string) => (cur === notice ? "" : cur)), 6000);
 return () => clearTimeout(t);
 }, [notice]);
 function saveFavs(next: PikPakFavItem[]) {
@@ -924,6 +1067,11 @@ favsRef.current
 .filter((f) => f.type === "share" && (!f.thumb || /^(PikPak|网盘)分享 /.test(f.title)) && !favMetaTriedRef.current.has(f.key))
 .forEach((f) => { favMetaTriedRef.current.add(f.key); void fetchFavMeta({ shareId: f.shareId, parentId: f.parentId || "",
 passCode: f.passCode || "", url: f.url || "" }); });
+}
+function togglePinFav(item: PikPakFavItem) {
+const r = togglePikPakPin(favsRef.current, item.key);
+saveFavs(r.list);
+setNotice(r.pinned ? "已置顶" : "已取消置顶");
 }
 function toggleFav(item: PikPakFavItem) {
 const r = togglePikPakFavorite(favsRef.current, item);
@@ -1024,6 +1172,11 @@ if (audioWatchCancelRef.current) { audioWatchCancelRef.current(); audioWatchCanc
 if (!playingRef.current) return;
 void activateVpAudioSession().then(() => {
 if (!playingRef.current) return;
+// 恢复让行：占用期间用户已手动起播其他模块时不抢权。
+if (props.onClaimPlayback && !props.onClaimPlayback(true)) {
+props.diag("音频占用已退出，但其他模块正在播放，网盘不自动恢复");
+return;
+}
 try { player.play(); } catch (e) {}
 props.diag("音频占用已退出，网盘播放自动恢复");
 });
@@ -1050,14 +1203,22 @@ setPipAllowed(false);
 setPlaying(null);
 try { player.stop(); } catch (e) {}
 try { player.dispose(); } catch (e) {}
+// dispose 后置空单例：同 JS 上下文重开脚本时新建播放器，
+// 不复用已释放的旧单例（shutdown handler 不注销、重登记靠 share 层）。
+pikPlayerSingleton = null;
 });
 return () => {
 offInterruption();
 if (audioWatchCancelRef.current) { audioWatchCancelRef.current(); audioWatchCancelRef.current = null; }
 unregisterShutdown();
-// 切抽屉卸载兜底停播放器，避免孤儿小窗无人收尾。
+// 切抽屉卸载兜底停播放器，避免孤儿小窗无人收尾；但跳播放器换
+// List key 重建也会触发卸载，播放中卸载只摘钩子不释放播放器
+// （快照恢复后继续播），真正停播走关播放钮/shutdown。
+if (!pikSession.playing) {
 playTokenRef.current += 1;
 try { player.pause(); player.stop(); player.dispose(); } catch (e) {}
+pikPlayerSingleton = null;
+}
 viewHooks.mounted = false;
 viewHooks.noticeVisible = false;
 viewHooks.onPlay = () => {};
@@ -1076,20 +1237,23 @@ viewHooks.diag = props.diag;
 viewHooks.keeperStart = props.keeperStart;
 viewHooks.keeperStop = props.keeperStop;
 // 任务快照节流：下载进度回调很密，每次都 setTasks 会整页重渲染（含文件/收藏行）。
-// 状态/阶段/整百分数变化立即刷，纯进度变化最多 500ms 刷一次（尾随补刷最新值）；
+// 状态/阶段/整百分数变化立即刷，纯进度变化最多 1000ms 刷一次（尾随补刷最新值）；
 // 收藏子 tab 不显示任务行，直接跳过，回到文件/缓存子 tab 时由下方 effect 补最新快照。
 viewHooks.onTasks = (next: CacheTask[]) => {
+// 抽屉关闭（非 active）：只暂存 pending 不 setTasks，隐藏层不为
+// 下载进度重渲染；回抽屉时下方 effect 补最新快照。
+if (props.active === false) { tasksPendingRef.current = next; return; }
 const sig = next.map((t) => t.id + ":" + t.status + ":" + t.phase).join("|");
 const nowMs = Date.now();
 if (props.section === "favs" && !(currentRef && stack.length && resultOrigin === "favs")) { tasksPendingRef.current = next; return; }
-if (sig === tasksSigRef.current && nowMs - tasksFlushAtRef.current < 500) {
+if (sig === tasksSigRef.current && nowMs - tasksFlushAtRef.current < 1000) {
 tasksPendingRef.current = next;
 if (!tasksTimerRef.current) tasksTimerRef.current = setTimeout(() => {
 tasksTimerRef.current = null;
 const pending = tasksPendingRef.current;
 tasksPendingRef.current = null;
 if (pending) { tasksFlushAtRef.current = Date.now(); setTasks(pending); }
-}, 500);
+}, 1000);
 return;
 }
 tasksSigRef.current = sig;
@@ -1097,12 +1261,23 @@ tasksFlushAtRef.current = nowMs;
 tasksPendingRef.current = null;
 setTasks(next);
 };
-viewHooks.onNotice = setNotice;
-viewHooks.onPlay = (path, name) => playPath(path, name);
+// 提醒不跨 tab：只在网盘当前可见子 tab 显示；不在时只进诊断日志，
+// 任务行本身有状态，不在其他模块/子 tab 冒出或回来时残留旧提醒。
+viewHooks.onNotice = (text: string) => {
+if (viewHooks.noticeVisible) setNotice(text);
+};
+viewHooks.onPlay = (path, name) => playPath(path, name, true);
 viewHooks.onCacheChanged = bumpCache;
 viewHooks.mounted = true;
 viewHooks.noticeVisible = !props.section || props.section === "files" || (props.section === "favs" && !!(currentRef && stack.length) && resultOrigin === "favs");
-function playPath(path: string, name: string) {
+function playPath(path: string, name: string, auto = false) {
+// play 前同步 claim：手动点播独占暂停其余三路；自动播（缓存完成/
+// 校验完成）其他模块在播时让行，只提示已缓存可点播，不抢权叠音。
+if (props.onClaimPlayback && !props.onClaimPlayback(auto)) {
+setNotice("已缓存完成：其他内容正在播放，点播放即可观看「" + name + "」");
+props.diag("网盘自动播让行（其他模块在播）：" + name);
+return;
+}
 interruptedResumeRef.current = false;
 void activateVpAudioSession();
 setPipAllowed(true);
@@ -1187,7 +1362,7 @@ cacheVerifyCancelled.delete(key);
 bumpCache();
 return;
 }
-if (hit) playPath(hit.path, file.name);
+if (hit) playPath(hit.path, file.name, true);
 else {
 bumpCache();
 startCacheTask(key, baseKey, ref, file, null);
@@ -1305,7 +1480,7 @@ const client = new PikPakShareClient({ fetchFn: pikpakFetch, md5Hex: pikpakMd5, 
 clientRef.current = client;
 return client;
 }
-function showFiles(client: PikPakShareClient, list: ShareFile[]) {
+function showFiles(client: PikPakShareClient, list: ShareFile[], cacheKey = "") {
 setFiles(list);
 const videos = list.filter((f) => f.kind === "video");
 if (!videos.length) return;
@@ -1319,6 +1494,7 @@ void client.fillDurations(list).then((next) => {
 const got = next.filter((f) => f.kind === "video" && f.duration > 0);
 if (got.length > known.length) {
 setFiles(next);
+if (cacheKey) { const hit = pikLevelCache.get(cacheKey); if (hit) hit.files = next; }
 props.diag("PikPak 时长补查：" + String(got.length) + "/" + String(videos.length) +
 " 个有标注，来源 " + got.map((f) => f.durationSource || "").filter(Boolean).join("、"));
 } else props.diag("PikPak 时长补查无结果：file_info/medias 均无时长字段，显示时长未知");
@@ -1326,11 +1502,33 @@ props.diag("PikPak 时长补查：" + String(got.length) + "/" + String(videos.l
 }
 async function listLevel(client: PikPakShareClient, level: FolderLevel, append = false) {
 const page = await client.listFolder(level.parentId, append ? nextPage : "");
-showFiles(client, append ? files.concat(page.files) : page.files);
+const merged = append ? files.concat(page.files) : page.files;
+const key = currentRef ? pikpakLevelCacheKey(currentRef.shareId, level.parentId) : "";
+showFiles(client, merged, key);
 setNextPage(page.nextPageToken);
+if (currentRef && key) pikLevelCache.set(key, { ref: currentRef, client, files: merged, nextPage: page.nextPageToken });
+}
+// 层级缓存命中上屏：不发请求，client 一并恢复（带 pass_code_token，
+// 进子文件夹不用重新打开分享）。返回是否命中。
+function showCachedLevel(ref: ShareRef, level: FolderLevel, origin?: string): boolean {
+const hit = pikLevelCache.get(pikpakLevelCacheKey(ref.shareId, level.parentId));
+if (!hit) return false;
+clientRef.current = hit.client;
+setCurrentRef(ref);
+setVideoOnly(false);
+setFileFilter("");
+enrichFav(ref, shareMeta(hit.files));
+setStackAll([level]);
+setResultOriginAll(origin === "favs" ? "favs" : "files");
+showFiles(hit.client, hit.files, pikpakLevelCacheKey(ref.shareId, level.parentId));
+setNextPage(hit.nextPage);
+props.diag("PikPak 分享层级缓存命中：" + String(hit.files.length) + " 项（会话缓存，未发请求）");
+return true;
 }
 async function openShare(ref: ShareRef, title?: string, origin?: string) {
-if (busy) return;
+if (busyRef.current) return;
+const rootLevel: FolderLevel = { parentId: ref.parentId || "", title: title || "分享内容" };
+if (showCachedLevel(ref, rootLevel, origin)) { setError(""); setNotice(""); setOpeningFavAll(""); return; }
 const startedAt = Date.now();
 setBusy(true);
 setError("");
@@ -1339,15 +1537,17 @@ props.keeperStart();
 try {
 const client = newClient();
 await client.openShare(ref);
-const level: FolderLevel = { parentId: ref.parentId || "", title: title || "分享内容" };
+const level = rootLevel;
 const page = await client.listFolder(level.parentId);
+pikLevelCache.set(pikpakLevelCacheKey(ref.shareId, level.parentId),
+{ ref, client, files: page.files, nextPage: page.nextPageToken });
 setCurrentRef(ref);
 setVideoOnly(false);
 setFileFilter("");
 enrichFav(ref, shareMeta(page.files));
 setStackAll([level]);
 setResultOriginAll(origin === "favs" ? "favs" : "files");
-showFiles(client, page.files);
+showFiles(client, page.files, pikpakLevelCacheKey(ref.shareId, level.parentId));
 setNextPage(page.nextPageToken);
 props.diag("PikPak 分享已打开：" + String(page.files.length) + " 项");
 diagTiming("网盘列表·打开分享", startedAt, String(page.files.length) + " 项");
@@ -1380,7 +1580,18 @@ if (!wasFav) void fetchFavMeta(ref);
 }
 async function enterFolder(file: ShareFile) {
 const client = clientRef.current;
-if (!client || busy || openingFolderRef.current) return;
+if (!client || busyRef.current || openingFolderRef.current) return;
+const hit = currentRef ? pikLevelCache.get(pikpakLevelCacheKey(currentRef.shareId, file.id)) : null;
+if (hit && currentRef) {
+clientRef.current = hit.client;
+setError("");
+setFileFilter("");
+setStackAll(stackRef.current.concat([{ parentId: file.id, title: file.name }]));
+showFiles(hit.client, hit.files, pikpakLevelCacheKey(currentRef.shareId, file.id));
+setNextPage(hit.nextPage);
+props.diag("PikPak 文件夹层级缓存命中：" + String(hit.files.length) + " 项（会话缓存，未发请求）");
+return;
+}
 const startedAt = Date.now();
 setOpeningFolderAll(file.id);
 setBusy(true);
@@ -1388,9 +1599,11 @@ setError("");
 try {
 const level: FolderLevel = { parentId: file.id, title: file.name };
 const page = await client.listFolder(level.parentId);
+if (currentRef) pikLevelCache.set(pikpakLevelCacheKey(currentRef.shareId, level.parentId),
+{ ref: currentRef, client, files: page.files, nextPage: page.nextPageToken });
 setFileFilter("");
 setStackAll(stackRef.current.concat([level]));
-showFiles(client, page.files);
+showFiles(client, page.files, currentRef ? pikpakLevelCacheKey(currentRef.shareId, level.parentId) : "");
 setNextPage(page.nextPageToken);
 diagTiming("网盘列表·进文件夹", startedAt, String(page.files.length) + " 项");
 } catch (e) {
@@ -1402,17 +1615,29 @@ setOpeningFolderAll("");
 }
 async function goBack() {
 const client = clientRef.current;
-if (!client || busy || stackRef.current.length <= 1) return;
+if (!client || busyRef.current || stackRef.current.length <= 1) return;
 const startedAt = Date.now();
 setBusy(true);
 setError("");
 try {
 const next = stackRef.current.slice(0, -1);
 const level = next[next.length - 1];
-const page = await client.listFolder(level.parentId);
+const hit = currentRef ? pikLevelCache.get(pikpakLevelCacheKey(currentRef.shareId, level.parentId)) : null;
+if (hit && currentRef) {
+clientRef.current = hit.client;
 setFileFilter("");
 setStackAll(next);
-showFiles(client, page.files);
+showFiles(hit.client, hit.files, pikpakLevelCacheKey(currentRef.shareId, level.parentId));
+setNextPage(hit.nextPage);
+props.diag("PikPak 返回上级层级缓存命中：" + String(hit.files.length) + " 项（会话缓存，未发请求）");
+return;
+}
+const page = await client.listFolder(level.parentId);
+if (currentRef) pikLevelCache.set(pikpakLevelCacheKey(currentRef.shareId, level.parentId),
+{ ref: currentRef, client, files: page.files, nextPage: page.nextPageToken });
+setFileFilter("");
+setStackAll(next);
+showFiles(client, page.files, currentRef ? pikpakLevelCacheKey(currentRef.shareId, level.parentId) : "");
 setNextPage(page.nextPageToken);
 diagTiming("网盘列表·返回上级", startedAt, String(page.files.length) + " 项");
 } catch (e) {
@@ -1423,7 +1648,7 @@ setBusy(false);
 }
 async function loadMore() {
 const client = clientRef.current;
-if (!client || busy || !nextPage || !stack.length) return;
+if (!client || busyRef.current || !nextPage || !stack.length) return;
 const startedAt = Date.now();
 setBusy(true);
 try {
@@ -1503,6 +1728,9 @@ const cacheThumbW = isPad() ? 128 : 112;
 const cacheThumbH = 84;
 const playerHeight = isPad() ? 420 : 220;
 const sections: any[] = [];
+// 非 active（抽屉关闭但播放中常驻）：只渲染播放器 section，
+// 文件/收藏/缓存列表不构造、不为隐藏模块拼行。
+const hiddenOnlyPlayer = props.active === false;
 const inResult = !!(currentRef && stack.length);
 const inOriginResult = inResult && (!props.section || props.section === resultOrigin);
 if (playing) {
@@ -1537,15 +1765,15 @@ try { player.stop(); } catch (e) {} setPlaying(null);
 </Section>
 );
 }
-if (!(inResult && resultOrigin === "files") && (!props.section || props.section === "files")) sections.push(
+if (!hiddenOnlyPlayer && !(inResult && resultOrigin === "files") && (!props.section || props.section === "files")) sections.push(
 <Section title="网盘分享">
 <VStack alignment="leading" spacing={2}>
-<Text font={19} fontWeight="bold" foregroundStyle={PRIMARY}>打开分享</Text>
+<Text font="title3" fontWeight="bold" foregroundStyle={PRIMARY} accessibilityHeading="h2">打开分享</Text>
 <Text font="caption" foregroundStyle={SECONDARY}>粘贴链接解析文件，点视频缓存后本地播放</Text>
 </VStack>
 <HStack spacing={8} padding={{ horizontal: 16, vertical: 0 }} frame={{ height: 44 }}
 glassEffect={{ type: "rect", cornerRadius: 999 } as any}>
-<Image systemName="link" foregroundStyle={SECONDARY} />
+<Image systemName="link" foregroundStyle={SECONDARY} accessibilityHidden={true} />
 <TextField title="粘贴分享链接或分享文本（含提取码）" value={input} onChanged={setInput} />
 {input ? <IconButton icon="xmark.circle.fill" label="清除输入" action={() => setInput("")} /> : null}
 </HStack>
@@ -1555,20 +1783,21 @@ glassEffect={{ type: "rect", cornerRadius: 999 } as any}>
 </HStack>
 {busy ? <StatusRow busy text="正在打开分享…" color="systemOrange" /> : null}
 {error ? <StatusRow icon="exclamationmark.triangle.fill" text={error} color="systemRed" onClose={() => setError("")} /> : null}
-{notice ? <StatusRow icon="checkmark.circle.fill" text={notice} color="systemGreen" onClose={() => setNotice("")} /> : null}
+{noticeHere ? <StatusRow icon="checkmark.circle.fill" text={noticeHere} color="systemGreen" onClose={() => setNotice("")} /> : null}
 {!favs.length && !tasks.length ? (
 <EmptyCard icon="star" title="还没有网盘收藏"
 desc="把常用分享链接或单个视频收藏起来，下次不用再翻聊天记录找链接。到「文件」打开分享后点星标，或粘贴链接点「收藏链接」。" />
 ) : null}
 </Section>
 );
-if ((!props.section || props.section === "favs") && favs.length && !(inResult && resultOrigin === "favs" && props.section === "favs")) {
+if (!hiddenOnlyPlayer && (!props.section || props.section === "favs") && favs.length && !(inResult && resultOrigin === "favs" && props.section === "favs")) {
 const favRows: any[] = [];
 const renderFavRow = (item: PikPakFavItem) => (
 <HStack
 key={item.key}
 alignment="center"
-spacing={6}
+spacing={2}
+frame={{ height: thumbH }}
 contextMenu={{
 menuItems: (
 <Group>
@@ -1577,15 +1806,15 @@ menuItems: (
 ),
 }}
 >
-<Button buttonStyle="borderless" disabled={!!openingFav} action={vpGuarded(() => openFav(item))}>
+<Button buttonStyle="borderless" disabled={!!openingFav} accessibilityLabel={item.title + "，" + (item.type === "video" ? "视频收藏" : "分享链接收藏")} accessibilityHint="轻点两下打开" action={vpGuarded(() => openFav(item))}>
 <HStack alignment="center" spacing={10} contentShape="rect">
 <Thumb url={item.thumb} icon={item.type === "video" ? "play.rectangle" : "link"} w={thumbW} h={thumbH} />
 <VStack alignment="leading" spacing={4}>
-<Text font="subheadline" fontWeight="semibold" foregroundStyle={PRIMARY}>{item.title}</Text>
+<Text font="subheadline" fontWeight="semibold" foregroundStyle={PRIMARY} lineLimit={2}>{item.title}</Text>
 {openingFav === item.key ? (
 <HStack spacing={6}>
 <ProgressView progressViewStyle="circular" />
-<Text font="caption" fontWeight="semibold" foregroundStyle="systemOrange">正在打开…</Text>
+<Text font="caption" fontWeight="semibold" foregroundStyle={STATUS.systemOrange}>正在打开…</Text>
 </HStack>
 ) : (
 <Text font="caption" foregroundStyle={SECONDARY} lineLimit={1}>
@@ -1598,16 +1827,17 @@ menuItems: (
 <Spacer />
 </HStack>
 </Button>
-<IconButton icon="trash" label="删除此收藏" action={() => saveFavs(removePikPakFavorite(favsRef.current, item.key))} />
+<IconButton icon={item.pinned ? "pin.fill" : "pin"} tint={item.pinned ? ACCENT : SECONDARY} selected={!!item.pinned} label={(item.pinned ? "取消置顶 " : "置顶 ") + item.title} action={() => togglePinFav(item)} />
+<IconButton icon="trash" label={"删除收藏 " + item.title} action={() => saveFavs(removePikPakFavorite(favsRef.current, item.key))} />
 </HStack>
 );
 const favWin = listWindow(groups.share.length + groups.video.length, favShownCount);
 if (showFavs && groups.share.length) {
-favRows.push(<Text key="fav-share-h" font="subheadline" fontWeight="bold" foregroundStyle={PRIMARY}>{"链接收藏（" + String(groups.share.length) + "）"}</Text>);
+favRows.push(<Text key="fav-share-h" font="subheadline" fontWeight="bold" foregroundStyle={PRIMARY} accessibilityHeading="h3">{"链接收藏（" + String(groups.share.length) + "）"}</Text>);
 groups.share.slice(0, favWin.limit).forEach((f) => favRows.push(renderFavRow(f)));
 }
 if (showFavs && groups.video.length && favWin.limit > groups.share.length) {
-favRows.push(<Text key="fav-video-h" font="subheadline" fontWeight="bold" foregroundStyle={PRIMARY}>{"视频收藏（" + String(groups.video.length) + "）"}</Text>);
+favRows.push(<Text key="fav-video-h" font="subheadline" fontWeight="bold" foregroundStyle={PRIMARY} accessibilityHeading="h3">{"视频收藏（" + String(groups.video.length) + "）"}</Text>);
 groups.video.slice(0, favWin.limit - groups.share.length).forEach((f) => favRows.push(renderFavRow(f)));
 }
 if (showFavs && favWin.hasMore) {
@@ -1630,7 +1860,7 @@ setShowFavs(next);
 if (next) backfillFavMeta();
 }}
 />
-{props.onExportBackup ? <ActionButton title="导出网盘备份" systemImage="square.and.arrow.up" action={props.onExportBackup} /> : null}
+{props.onExportBackup ? <ActionButton title="导出网盘备份" systemImage="square.and.arrow.up" disabled={!!props.exportBusy} action={props.onExportBackup} /> : null}
 </HStack>
 {showFavs && favs.length > 6 ? (
 <SearchField title="筛选收藏（名称）" value={favFilter} onChanged={setFavFilter}
@@ -1643,24 +1873,25 @@ actionTitle="清除筛选" actionIcon="xmark.circle" action={() => setFavFilter(
 ) : null}
 {/* 收藏打开只靠行内转圈提示，不再上方通知栏播报，避免列表跳动。 */}
 {error ? <StatusRow icon="exclamationmark.triangle.fill" text={error} color="systemRed" onClose={() => setError("")} /> : null}
+{noticeHere ? <StatusRow icon="checkmark.circle.fill" text={noticeHere} color="systemGreen" onClose={() => setNotice("")} /> : null}
 {showFavs ? favRows : null}
 </Section>
 );
 }
-if (inOriginResult) {
+if (!hiddenOnlyPlayer && inOriginResult) {
 const level = stack[stack.length - 1];
 const rows: any[] = [];
 rows.push(
 <VStack key="crumb-path" alignment="leading" spacing={2}>
-<Text font={19} fontWeight="bold" foregroundStyle={PRIMARY}>{level.title}</Text>
+<Text font="title3" fontWeight="bold" foregroundStyle={PRIMARY} lineLimit={1} accessibilityHeading="h2">{level.title}</Text>
 <Text font="caption" foregroundStyle={SECONDARY}>
-{stack.map((l) => l.title).join(" / ") + " · " + String(files.length) + " 项" + (videoOnly ? " · 仅视频" : "")}
+{(stack.length > 1 ? stack.map((l) => l.title).join(" / ") + " · " : "") + String(files.length) + " 项" + (videoOnly ? " · 仅视频" : "")}
 </Text>
 </VStack>
 );
 // 打开文件夹只靠行内转圈提示，不再上方通知栏播报，避免列表跳动。
 if (error) rows.push(<StatusRow key="r-err" icon="exclamationmark.triangle.fill" text={error} color="systemRed" onClose={() => setError("")} />);
-if (notice) rows.push(<StatusRow key="r-notice" icon="checkmark.circle.fill" text={notice} color="systemGreen" onClose={() => setNotice("")} />);
+if (noticeHere) rows.push(<StatusRow key="r-notice" icon="checkmark.circle.fill" text={noticeHere} color="systemGreen" onClose={() => setNotice("")} />);
 // 退到最底层（根目录返回/首页钮/空文件夹返回）：清结果页，
 // 人仍在来源子 tab——收藏进入回收藏列表，粘贴链接回文件输入页，
 // 不再跨子 tab 跳转。
@@ -1668,7 +1899,7 @@ const goHome = () => { setCurrentRef(null); setStackAll([]); setFiles([]); setNe
 const shareFavorited = isPikPakFavorited(favs, pikpakFavKey(favShareItem(currentRef, level.title)));
 rows.push(
 <HStack key="crumb" spacing={10}>
-<ActionButton title="" accessibilityLabel="回到分享根目录" systemImage="house" width={quarterButtonWidth()} disabled={busy} action={goHome} />
+<ActionButton title="" accessibilityLabel="退出此分享" systemImage="house" width={quarterButtonWidth()} disabled={busy} action={goHome} />
 <ActionButton title="" accessibilityLabel="返回上一级" systemImage="chevron.left" width={quarterButtonWidth()} disabled={busy}
 action={() => { if (stackRef.current.length > 1) void goBack(); else goHome(); }} />
 <ActionButton title="" accessibilityLabel="仅显示视频" selected={videoOnly} systemImage={videoOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"}
@@ -1749,12 +1980,12 @@ CACHE_PHASE_LABEL[task.phase] + "，点击取消" :
 " " + Math.round(task.payload.fraction * 100) + "%" : "") :
 cached && cached.complete ? "已缓存，点击播放" : cached && cached.size > 0 ? "已缓存 " + formatSize(cached.size) + "，点击续传" : isVideo ? "点击缓存" : file.kind === "folder" ? "点击打开" : "不支持";
 const rowTap = () => {
-if (file.kind === "folder") { if (!busy) void enterFolder(file); }
+if (file.kind === "folder") { if (!busyRef.current) void enterFolder(file); }
 else if (isVideo) enqueueCache(currentRef, file, !!(cached && cached.complete));
 };
 rows.push(
-<HStack key={file.id + file.name} alignment="center" spacing={6}>
-<Button buttonStyle="borderless" disabled={file.kind === "folder" && !!openingFolder} action={vpGuarded(rowTap)}>
+<HStack key={file.id + file.name} alignment="center" spacing={10}>
+<Button buttonStyle="borderless" disabled={(file.kind === "folder" && !!openingFolder) || (file.kind !== "folder" && !isVideo)} accessibilityLabel={file.name + (meta ? "，" + meta : "") + (status ? "，" + status : "")} action={vpGuarded(rowTap)}>
 <HStack alignment="center" spacing={10} contentShape="rect">
 <Thumb url={file.thumb} icon={file.kind === "folder" ? "folder" : isVideo ? "play.rectangle" : "doc"} w={thumbW} h={thumbH} />
 <VStack alignment="leading" spacing={4}>
@@ -1767,12 +1998,12 @@ rows.push(
 {openingFolder === file.id ? (
 <HStack spacing={6}>
 <ProgressView progressViewStyle="circular" />
-<Text font="caption" fontWeight="semibold" foregroundStyle="systemOrange">正在打开…</Text>
+<Text font="caption" fontWeight="semibold" foregroundStyle={STATUS.systemOrange}>正在打开…</Text>
 </HStack>
 ) : status ? (
-<Text font="caption" fontWeight="bold" lineLimit={1}
-foregroundStyle={taskActive && task && task.status === "running" ? "systemOrange"
-: cached && cached.complete ? "systemGreen" : SECONDARY}>
+<Text font="caption" fontWeight="bold" lineLimit={2}
+foregroundStyle={taskActive && task && task.status === "running" ? STATUS.systemOrange
+: cached && cached.complete ? STATUS.systemGreen : SECONDARY}>
 {status}
 </Text>
 ) : null}
@@ -1793,10 +2024,10 @@ favd
 }
 tint={
 favd
-? "#F5A623"
+? { light: "#B25F00", dark: "#F5A623" }
 : SECONDARY
 }
-label={favd ? "取消收藏此视频" : "收藏此视频"}
+label={(favd ? "取消收藏 " : "收藏 ") + file.name}
 selected={favd}
 action={() => toggleFav(favVideoItem(currentRef, file))}
 />
@@ -1819,11 +2050,11 @@ rows.push(
 );
 // 文件夹返回只用结果页顶部「返回」按钮：左右滑已统一为子 tab 切换（见 index drawerPage），
 // 这里再挂右滑返回会与滑切子 tab 双触发。
-sections.push(<Section title={level.title}>{rows}</Section>);
+sections.push(<Section title="当前位置">{rows}</Section>);
 }
 // 轻常驻：缓存索引读取与行构造只在缓存子 tab（或合并形态展开后）做，
 // 文件/收藏子 tab 不为隐藏的缓存列表读索引、拼行；队列本身在模块级照常跑。
-const needCacheRows = props.section === "cache" || (!props.section && showCache);
+const needCacheRows = !hiddenOnlyPlayer && (props.section === "cache" || (!props.section && showCache));
 const cacheIndex = needCacheRows ? loadPikPakCacheIndex() : [];
 const completeEntries = cacheIndex.filter((e) => e.complete);
 const completeBaseKeys = new Set(completeEntries.map((e) => baseCacheKey(e.key)));
@@ -1847,7 +2078,7 @@ let cacheBudget = cacheWin.limit;
 const unfinishedRows: any[] = [];
 if (unfinishedTasks.length || partials.length || completeEntries.length)
 unfinishedRows.push(
-<Text key="unfinished-h" font="subheadline" fontWeight="bold" foregroundStyle={PRIMARY}>{"缓存列表（" + String(cacheTotal) + "）"}</Text>
+<Text key="unfinished-h" font="subheadline" fontWeight="bold" foregroundStyle={PRIMARY} accessibilityHeading="h3">{"缓存列表（" + String(cacheTotal) + "）"}</Text>
 );
 orderedTasks.slice(0, Math.max(0, cacheBudget) + activeTaskCount).forEach((task) => {
 const p = task.payload;
@@ -1858,13 +2089,13 @@ cacheTaskStatusText(task),
 ].filter(Boolean).join(" · ");
 unfinishedRows.push(
 <CacheRow key={"u-" + task.id} thumb={p.file.thumb} name={p.name} meta={meta}
-metaColor={task.status === "failed" ? "systemRed" : task.status === "running" ? "systemOrange" : undefined}
+metaColor={task.status === "failed" ? "systemRed" : task.status === "running" ? STATUS.systemOrange : undefined}
 pct={task.status === "running" && p.fraction != null ? Math.round(p.fraction * 100)
 : task.status === "failed" && p.fraction != null ? Math.round(p.fraction * 100) : null}
 barColor={task.status === "failed" ? "systemRed" : undefined}
 w={cacheThumbW} h={cacheThumbH}>
 {task.status === "queued" || task.status === "running" ? (
-<ActionButton title="取消" systemImage="xmark" destructive width={104}
+<ActionButton title="取消" systemImage="xmark" destructive width={80} compact accessibilityLabel={"取消缓存 " + p.name}
 action={() => {
 getCacheQueue().cancel(task.id);
 persistCacheTasksNow();
@@ -1872,10 +2103,10 @@ setNotice("已取消缓存，半截文件保留，下次点缓存续传。");
 }} />
 ) : null}
 {task.status === "failed" || task.status === "cancelled" ? (
-<ActionButton title="续传" systemImage="arrow.clockwise" width={104} action={() => enqueueCache(p.ref, p.file)} />
+<ActionButton title="续传" systemImage="arrow.clockwise" width={80} compact accessibilityLabel={"续传缓存 " + p.name} action={() => enqueueCache(p.ref, p.file)} />
 ) : null}
 {task.status === "done" && p.path ? (
-<ActionButton title="播放" systemImage="play.fill" prominent width={104} action={() => {
+<ActionButton title="播放" systemImage="play.fill" prominent width={80} compact accessibilityLabel={"播放缓存 " + p.name} action={() => {
 // 任务去重键与索引 key 不同：按 payload.baseKey 找完整条目再校验，
 // 直接拿 base 查必然落空、绕过校验与 seek 修复。
 const doneEntry = loadPikPakCacheIndex().find(
@@ -1887,8 +2118,8 @@ else { setNotice("缓存已失效，已从列表移除。"); bumpCache(); }
 });
 }} />
 ) : null}
-<ActionButton title="删除" systemImage="trash" destructive width={104}
-action={() => { void deleteCacheEntry(p.baseKey); }} />
+<ActionButton title={confirmDelete === p.baseKey ? "确认删除" : "删除"} systemImage="trash" destructive width={80} compact accessibilityLabel={"删除缓存 " + p.name}
+action={() => { if (confirmDelete === p.baseKey) { setConfirmDelete(""); void deleteCacheEntry(p.baseKey); } else setConfirmDelete(p.baseKey); }} />
 </CacheRow>
 );
 });
@@ -1897,17 +2128,16 @@ completeEntries.slice(0, Math.max(0, cacheBudget)).forEach((entry) => {
 const meta = [
 formatSize(entry.size),
 entry.duration && entry.duration > 0 ? "时长 " + formatDuration(entry.duration) : "时长未知",
-chainDisplayName(entry.chain),
-"已缓存",
 ].filter(Boolean).join(" · ");
 unfinishedRows.push(
 <CacheRow key={"c-" + entry.key} thumb={entry.thumb} cover={entry.cover} name={entry.name || "未命名视频"}
 meta={meta} metaColor="systemGreen" w={cacheThumbW} h={cacheThumbH}>
 <ActionButton
 title="播放"
+accessibilityLabel={"播放缓存 " + (entry.name || "未命名视频")}
 systemImage="play.fill"
 prominent
-width={104}
+width={80} compact
 action={() => {
 void getCompletePikPakCache(entry.key, entry.name || "未命名视频", entry.expected || 0, entry.duration || 0, props.diag).then((hit) => {
 if (hit) playPath(hit.path, entry.name || "未命名视频");
@@ -1916,11 +2146,12 @@ else { setNotice("缓存已失效，已从列表移除。"); bumpCache(); }
 }}
 />
 <ActionButton
-title="删除"
+title={confirmDelete === entry.key ? "确认删除" : "删除"}
+accessibilityLabel={"删除缓存 " + (entry.name || "未命名视频")}
 systemImage="trash"
 destructive
-width={104}
-action={() => { void deleteCacheEntry(entry.key); }}
+width={80} compact
+action={() => { if (confirmDelete === entry.key) { setConfirmDelete(""); void deleteCacheEntry(entry.key); } else setConfirmDelete(entry.key); }}
 />
 </CacheRow>
 );
@@ -1945,23 +2176,26 @@ pct={entry.expected > 0 ? Math.min(100, Math.round((entry.size / entry.expected)
 w={cacheThumbW} h={cacheThumbH}>
 <ActionButton
 title="续传"
+accessibilityLabel={"续传缓存 " + (entry.name || "未命名视频")}
 systemImage="arrow.clockwise"
-width={104}
+width={80} compact
 action={() =>
 enqueueCache({ shareId, parentId: entry.parentId || "", passCode: entry.passCode || "", url: "" },
 { id: fileId, name: entry.name || "未命名视频", size: entry.expected || 0,
 kind: "video", mime: "", thumb: entry.thumb || "", duration: entry.duration || 0, raw: {} })
 }
 />
-<ActionButton title="删除" systemImage="trash" destructive width={104}
-action={() => { void deleteCacheEntry(entry.key); }} />
+<ActionButton title={confirmDelete === entry.key ? "确认删除" : "删除"} systemImage="trash" destructive width={80} compact accessibilityLabel={"删除缓存 " + (entry.name || "未命名视频")}
+action={() => { if (confirmDelete === entry.key) { setConfirmDelete(""); void deleteCacheEntry(entry.key); } else setConfirmDelete(entry.key); }} />
 </CacheRow>
 );
 });
 // 不再单设「清除已结束」按钮：它只清已结束（完成/失败/取消）的任务记录，
 // 不删缓存文件；每行已有「删除」，清理全部缓存时内部仍会 clearFinished。
-if (!props.section || props.section === "cache") sections.push(
+if (!hiddenOnlyPlayer && (!props.section || props.section === "cache")) sections.push(
 <Section title="缓存管理">
+{error ? <StatusRow icon="exclamationmark.triangle.fill" text={error} color="systemRed" onClose={() => setError("")} /> : null}
+{noticeHere ? <StatusRow icon="checkmark.circle.fill" text={noticeHere} color="systemGreen" onClose={() => setNotice("")} /> : null}
 {props.section === "cache" ? null : <HStack spacing={10}>
 <ActionButton
 title={showCache ? "收起缓存" : tasks.length ? "查看缓存（" + String(tasks.length) + "）" : "查看缓存"}
@@ -2015,7 +2249,7 @@ systemImage="chevron.down.circle" action={() => setCacheShown(cacheWin.next)} />
 {confirmClear ? (
 <HStack spacing={10}>
 <ActionButton
-title="确认清理全部"
+title={"确认清理 " + String(cacheInfo ? cacheInfo.count : 0) + " 个"}
 destructive
 action={() => {
 void (async () => {

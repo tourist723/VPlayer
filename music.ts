@@ -706,7 +706,9 @@ async function ensureDir() {
 export function loadMetas() {
   try {
     const v = Storage.get(META_KEY);
-    if (Array.isArray(v)) return v;
+    // 深拷贝：Storage 返回对象可能被宿主冻结，调用方又会改 metas
+    // 数组/条目（enabled/platform），直改会抛 readonly 或串改存档。
+    if (Array.isArray(v)) return JSON.parse(JSON.stringify(v));
   } catch {}
   return [];
 }
@@ -933,14 +935,24 @@ function lxRequest(url, options, callback) {
   return () => ctrl.abort();
 }
 const loaded = new Map();
-export async function loadSource(meta) {
+// lx 串行：globalThis.lx 是全脚本共享槽，音源脚本加载时同步读它注册
+// handler、handler 异步回调里还可能再读。并发 eval/resolve 交错会让
+// A 源的 handler 读到 B 源的 lx（请求/事件串话）。所有触 lx 的操作
+// （load/eval/resolve/import）统一进串行队列，内部互调走 *Inner 不重入。
+let lxChain: Promise<any> = Promise.resolve();
+function lxSerial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = lxChain.then(fn, fn);
+  lxChain = run.then(() => {}, () => {});
+  return run;
+}
+async function loadSourceInner(meta) {
   const cached = loaded.get(meta.id);
   if (cached?.handler) return cached;
   const code = await readScript(meta.id);
   if (!code) throw new Error("音源脚本文件丢失，请重新导入");
-  return evalSource(meta, code);
+  return evalSourceInner(meta, code);
 }
-export function evalSource(meta, code) {
+function evalSourceInner(meta, code) {
   return new Promise((resolve, reject) => {
     const info = parseScriptInfo(code);
     const entry = { meta, handler: null, inited: null, lx: null };
@@ -996,8 +1008,6 @@ export function evalSource(meta, code) {
     }
     // 不恢复旧 lx：部分脚本会在异步回调里再读 globalThis.lx。
     // 调用某个音源的 handler 前会把 globalThis.lx 切回它自己的那份（见 resolveViaSources）。
-    if (!entry.handler && !entry.inited) {
-    }
   });
 }
 export async function importSourceFromUrl(url) {
@@ -1007,6 +1017,9 @@ export async function importSourceFromUrl(url) {
   return importSourceFromCode(code, url);
 }
 export async function importSourceFromCode(code, url = "") {
+  return lxSerial(() => importSourceFromCodeInner(code, url));
+}
+async function importSourceFromCodeInner(code, url = "") {
   if (!/EVENT_NAMES|globalThis\.lx|\blx\./.test(code.slice(0, 2e5))) {
     throw new Error("这不像洛雪音源脚本（缺少 lx 协议）");
   }
@@ -1025,7 +1038,7 @@ export async function importSourceFromCode(code, url = "") {
     addedAt: Date.now(),
   };
   await saveScript(id, code);
-  const entry = await evalSource(meta, code);
+  const entry = await evalSourceInner(meta, code);
   if (!entry.handler) {
     await deleteScriptFile(id);
     throw new Error("音源未注册 request 处理器");
@@ -1076,11 +1089,14 @@ function pickQuality(want, available) {
   return available[available.length - 1];
 }
 export async function resolveViaSources(metas, song, quality, onLog) {
+  return lxSerial(() => resolveViaSourcesInner(metas, song, quality, onLog));
+}
+async function resolveViaSourcesInner(metas, song, quality, onLog) {
   const errors = [];
   for (const meta of metas) {
     if (!meta.enabled) continue;
     try {
-      const entry = await loadSource(meta);
+      const entry = await loadSourceInner(meta);
       if (!entry.handler) continue;
       const q = pickQuality(quality, meta.qualitys[song.source]);
       globalThis.lx = entry.lx;

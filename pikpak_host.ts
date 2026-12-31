@@ -107,11 +107,59 @@ try {
 return String((resp.headers && resp.headers.get && resp.headers.get(name)) || "");
 } catch (e) { return ""; }
 }
-function segError(message: string, status: number): Error {
+function segError(message: string, status: number, kind = ""): Error {
 const err: any = new Error(message);
 err.segmentRejected = true;
 err.status = status;
+err.httpStatus = status;
+err.kind = kind || classifyDownloadHttp(status);
 return err;
+}
+// 下载失败分类（纯逻辑）：401/403 多半直链过期或被拦截，刷新直链才有
+// 意义；429/503 是限流，立刻重试+刷链只会加重拦截，必须退避等；
+// 416 是 Range/授权范围问题；408/5xx/网络/短读是瞬时故障退避重试。
+// 此前四类混在一起立即重试 3 次就判单链限额换链从 0 下，是半途报错
+// 与从 0 下载的主因之一。
+export function classifyDownloadHttp(status: number): string {
+const n = Number(status) || 0;
+if (n === 401 || n === 403) return "auth";
+if (n === 429 || n === 503) return "ratelimit";
+if (n === 416) return "range";
+if (n === 408 || n >= 500 || n === 0) return "transient";
+return "fatal";
+}
+export function downloadBackoffMs(attempt: number, retryAfterSec = 0): number {
+const ra = Number(retryAfterSec) || 0;
+if (ra > 0) return Math.min(60000, Math.max(1000, ra * 1000));
+const n = Math.max(1, Number(attempt) || 1);
+return Math.min(30000, 1000 * Math.pow(2, n - 1));
+}
+// 自适应段长（纯逻辑）：段太小请求频繁易触发限流、段太大单段失败
+// 重下成本高且易撞大 Range 限制。快（>=2MB/s）翻倍封顶 32MB，
+// 慢（<256KB/s）或限流/拦截减半保底 2MB；中间速度保持。
+export function nextSegmentSize(current: number, bytesPerSec: number,
+kind = ""): number {
+const cur = Math.max(1, Number(current) || PIKPAK_SEGMENT_SIZE);
+if (kind === "ratelimit" || kind === "auth")
+return Math.max(2 * 1024 * 1024, Math.floor(cur / 2));
+const bps = Number(bytesPerSec) || 0;
+if (bps >= 2 * 1024 * 1024)
+return Math.min(32 * 1024 * 1024, cur * 2);
+if (bps > 0 && bps < 256 * 1024)
+return Math.max(2 * 1024 * 1024, Math.floor(cur / 2));
+return cur;
+}
+// 退避抖动（纯逻辑）：指数退避加 0~25% 抖动，避免多任务/重试
+// 同步打服务端；Retry-After 是服务端明示，不加抖动照认。
+export function backoffWithJitter(baseMs: number, rand: number): number {
+const base = Math.max(0, Number(baseMs) || 0);
+const r = Math.min(1, Math.max(0, Number(rand) || 0));
+return Math.round(base * (1 + r * 0.25));
+}
+function retryAfterOf(resp: SegmentFetchResponse): number {
+const v = headerOf(resp, "retry-after");
+const n = Number(v);
+return isFinite(n) && n > 0 ? n : 0;
 }
 function limitError(stallByte: number, total: number): Error {
 const err: any = new Error(
@@ -128,11 +176,17 @@ fetchFn: (url: string, init: any) => Promise<SegmentFetchResponse>;
 append: (bytes: Uint8Array) => Promise<void>; actualSize: () => Promise<number>;
 refreshUrl?: () => Promise<string>; onProgress?: (completed: number, total: number) => void;
 diag?: (text: string) => void; token?: SegmentToken; maxSegmentAttempts?: number;
+sleepFn?: (ms: number) => Promise<void>; stallTimeoutMs?: number;
 headCheck?: (bytes: Uint8Array) => void }): Promise<number> {
 const total = Number(opts.total) || 0;
 if (!(total > 0)) throw new Error("总大小未知。");
-const segSize = Math.max(1, Number(opts.segmentSize) || PIKPAK_SEGMENT_SIZE);
-const maxAttempts = Math.max(1, Number(opts.maxSegmentAttempts) || 3);
+let segSize = Math.max(1, Number(opts.segmentSize) || PIKPAK_SEGMENT_SIZE);
+const adaptiveSeg = segSize >= 1024 * 1024;
+let urlIssuedAt = Date.now();
+const maxAttempts = Math.max(1, Number(opts.maxSegmentAttempts) || 6);
+const sleep = opts.sleepFn || ((ms: number) =>
+new Promise<void>((r) => setTimeout(r, ms)));
+const stallMs = Math.max(1000, Number(opts.stallTimeoutMs) || 45000);
 const diag = opts.diag || (() => {});
 const token = opts.token || { cancelled: false };
 let url = opts.url;
@@ -140,17 +194,54 @@ let completed = Math.max(0, Math.min(total, Number(opts.start) || 0));
 diag("PikPak 分段开始：" + completed + "/" + total + "，段 " + segSize + "。");
 while (completed < total) {
 if (token.cancelled) throw new Error("已取消缓存。");
+// 直链保活：长下载直链会过期，段界（不在段中）链龄超 8 分钟
+// 主动刷一次，避免下到一半 403 再退避；刷失败继续用旧链。
+if (opts.refreshUrl && Date.now() - urlIssuedAt > 8 * 60 * 1000) {
+try {
+const fresh = await opts.refreshUrl();
+if (fresh) { url = fresh; diag("PikPak 直链保活刷新（链龄超 8 分钟）。"); }
+} catch (e) {}
+urlIssuedAt = Date.now();
+}
+const segStartedAt = Date.now();
 const seg: SegmentPlan = {
 start: completed,
 end: Math.min(total, completed + segSize) - 1,
 };
-const segBytes = seg.end - seg.start + 1;
+const segPlanBytes = seg.end - seg.start + 1;
 let attempt = 0;
 let segDone = false;
 let lastStatus = 0;
+let noProgressFails = 0;
+// 416 同偏移计数：真机日志两链都在同一字节确定性 416，刷新直链
+// 后仍同偏移拒绝即单链限额，第二次就判，不再空转 6 次退避约 45 秒。
+let rangeStallAt = -1;
+let rangeSameOffset = 0;
 while (!segDone) {
 attempt++;
+// 段内部分成功后重试：剩余字节按新起点重算。此前 segBytes 固定为
+// 整段长，补齐剩余也被判短读，且服务端多发时会越过段界重复拼接，
+// 文件校验不过被整组失效从 0 重下（162 卡住后重缓存）。
+const segBytes = seg.end - seg.start + 1;
 let appendedThisAttempt = 0;
+let pending: Uint8Array[] = [];
+let pendingBytes = 0;
+const flushPending = async () => {
+if (!pendingBytes) return;
+let merged: Uint8Array;
+if (pending.length === 1) merged = pending[0];
+else {
+merged = new Uint8Array(pendingBytes);
+let off = 0;
+for (const b of pending) { merged.set(b, off); off += b.length; }
+}
+pending = [];
+const n = pendingBytes;
+pendingBytes = 0;
+await opts.append(merged);
+appendedThisAttempt += n;
+if (opts.onProgress) opts.onProgress(completed + appendedThisAttempt, total);
+};
 try {
 const resp = await opts.fetchFn(url, {
 method: "GET",
@@ -158,21 +249,24 @@ headers: { ...(opts.headers || {}), Range: segmentRangeHeader(seg) },
 });
 const status = Number(resp && resp.status) || 0;
 lastStatus = status;
-if (status === 416 || status === 403 || status === 401 || status === 429) {
+if (!(status >= 200 && status < 300)) {
 const cr = parseContentRange(headerOf(resp, "content-range"));
-diag("PikPak 分段 " + seg.start + "-" + seg.end + " 第 " + attempt + " 次被拒 HTTP " + status +
-"，总大小 " + (cr && cr.total > 0 ? cr.total : "未知") + "，停滞 " + completed + "。");
-throw segError("段请求被拒（HTTP " + status + "）", status);
+const kind = classifyDownloadHttp(status);
+diag("PikPak 分段 " + seg.start + "-" + seg.end + " 第 " + attempt + " 次失败 HTTP " + status +
+"（" + kind + "），总大小 " + (cr && cr.total > 0 ? cr.total : "未知") + "，停滞 " + completed + "。");
+const err: any = segError("段下载失败（HTTP " + (status || "?") + "）", status, kind);
+err.retryAfter = retryAfterOf(resp);
+throw err;
 }
-if (!(status >= 200 && status < 300))
-throw segError("段下载失败（HTTP " + (status || "?") + "）", status);
 if (status === 206) {
 const cr = parseContentRange(headerOf(resp, "content-range"));
 if (cr && cr.start >= 0 && cr.start !== seg.start)
 throw segError("段起点不一致", status);
 } else if (seg.start > 0) {
           // 服务端不认 Range 回整文件：拼上去必错位，判段失败走刷新/限额判定。
-throw segError("服务端不认 Range（回 HTTP 200）", status);
+const err: any = segError("服务端不认 Range（回 HTTP 200）", status, "range-ignored");
+err.rangeIgnored = true;
+throw err;
 }
         // status 200 且 seg.start===0：只取本段字节，多余的丢弃并取消流。
 const stream = resp.dataStream || resp.body;
@@ -183,30 +277,59 @@ try {
 reader.cancel();
 } catch (e) {}
 });
+// 慢滴看门狗：45 秒无数据才判停滞挡不住「每几十秒来一点」的
+// 近零速连接，大文件会拖到直链过期再报错。60 秒窗口均速
+// 低于 32KB/s 判瞬时故障，退避刷新直链从落盘处续。
+let slowWindowAt = Date.now();
+let slowWindowBytes = appendedThisAttempt + pendingBytes;
 for (;;) {
 if (token.cancelled) throw new Error("已取消缓存。");
-if (appendedThisAttempt >= segBytes) {
+if (appendedThisAttempt + pendingBytes >= segBytes) {
 try {
 reader.cancel();
 } catch (e) {}
 break;
 }
-const chunk = await reader.read();
+// 段内停滞超时：此前 reader.read() 可无限挂起/慢滴，表现为速度
+// 掉到近 0 还不报错。45 秒无数据判瞬时故障，退避后从落盘处续。
+let stallTimer: any = null;
+const chunk = await Promise.race([
+reader.read(),
+new Promise((_, reject) => {
+stallTimer = setTimeout(() => {
+try { reader.cancel(); } catch (e) {}
+reject(segError("段下载停滞（" + Math.round(stallMs / 1000) + " 秒无数据）", 0, "transient"));
+}, stallMs);
+}),
+]).finally(() => { if (stallTimer) clearTimeout(stallTimer); });
 if (chunk.done) break;
 const value = chunk.value;
 if (value == null) continue;
 let bytes =
 value instanceof Uint8Array ? value : new Uint8Array(value as ArrayBuffer);
-const room = segBytes - appendedThisAttempt;
+const room = segBytes - appendedThisAttempt - pendingBytes;
 if (bytes.length > room) bytes = bytes.slice(0, room);
 if (bytes.length) {
-if (opts.headCheck && seg.start === 0 && appendedThisAttempt === 0)
+if (opts.headCheck && seg.start === 0 && appendedThisAttempt === 0 && pendingBytes === 0)
 opts.headCheck(bytes);
-await opts.append(bytes);
-appendedThisAttempt += bytes.length;
-if (opts.onProgress) opts.onProgress(completed + appendedThisAttempt, total);
+// 写合并：宿主 appendData 是跨桥调用，逐 chunk 落盘把吞吐压在
+// 桥往返上、速度忽快忽慢。攒满 4MB 再落盘，段尾/失败时冲刷。
+pending.push(bytes);
+pendingBytes += bytes.length;
+if (pendingBytes >= 4 * 1024 * 1024) await flushPending();
+const nowMs = Date.now();
+if (nowMs - slowWindowAt >= 60000) {
+const got = appendedThisAttempt + pendingBytes - slowWindowBytes;
+if (got < 32 * 1024 * 60) {
+try { reader.cancel(); } catch (e) {}
+throw segError("段下载过慢（60 秒均速低于 32KB/s）", 0, "transient");
+}
+slowWindowAt = nowMs;
+slowWindowBytes = appendedThisAttempt + pendingBytes;
 }
 }
+}
+await flushPending();
 } else if (typeof resp.arrayBuffer === "function") {
 const buf = new Uint8Array(await resp.arrayBuffer());
 const bytes = buf.length > segBytes ? buf.slice(0, segBytes) : buf;
@@ -227,11 +350,18 @@ throw segError("段短读", status);
 completed += segBytes;
           // 本段已补齐（短读判定与落盘不一致时以落盘为准），进下一段。
 segDone = true;
-diag("PikPak 分段 " + seg.start + "-" + seg.end + " 成功，累计 " + completed + "/" + total + "。");
+if (completed >= total || completed % (64 * 1024 * 1024) < segPlanBytes)
+diag("PikPak 分段累计 " + completed + "/" + total + "。");
+if (adaptiveSeg) {
+const secs = Math.max(0.001, (Date.now() - segStartedAt) / 1000);
+segSize = nextSegmentSize(segSize, segPlanBytes / secs);
+}
 if (opts.onProgress) opts.onProgress(completed, total);
 } catch (e) {
 if (token.cancelled) throw new Error("已取消缓存。");
 if (e && e.badHead) throw e;
+// 已收到的字节先冲刷落盘再对齐，避免退避重试重下已到手部分。
+try { await flushPending(); } catch (e2) {}
         // 对齐实际落盘大小：段内已 append 的部分不重下，剩余部分重试。
 let actual = completed + appendedThisAttempt;
 try {
@@ -240,25 +370,57 @@ if (stat > 0) actual = Math.max(completed, Math.min(total, stat));
 } catch (e2) {}
 const progressed = actual > completed;
 completed = actual;
-if (completed >= total) {
+if (completed >= total || completed > seg.end) {
 segDone = true;
 break;
 }
-if (completed > seg.end) {
-segDone = true;
-break;
+// 有进展就不算连续失败：此前短读/中断只要累计 3 次就判限额换链，
+// 哪怕每次都在前进。无进展连续失败达上限才放弃；总轮次封顶防死循环。
+if (progressed) noProgressFails = 0;
+else noProgressFails++;
+const kind = String((e && e.kind) || classifyDownloadHttp(Number(e && e.status) || 0));
+if (kind === "range" && !progressed) {
+if (rangeStallAt === completed) rangeSameOffset++;
+else { rangeStallAt = completed; rangeSameOffset = 1; }
+if (rangeSameOffset >= 2) {
+diag("PikPak 分段在 " + completed + " 处刷新直链后仍 HTTP 416，判单链限额换链，不再重试。");
+throw limitError(completed, total);
 }
-if (attempt >= maxAttempts) {
-diag("PikPak 分段在 " + completed + " 处重试 " + attempt + " 次仍失败 HTTP " + (lastStatus || "?") + "。");
-if (e && e.segmentRejected) throw limitError(completed, total);
-throw e;
+} else if (progressed) { rangeStallAt = -1; rangeSameOffset = 0; }
+if (noProgressFails >= maxAttempts || attempt >= 30) {
+diag("PikPak 分段在 " + completed + " 处无进展失败 " + noProgressFails +
+" 次仍失败 HTTP " + (lastStatus || "?") + "（" + kind + "）。");
+// 只有 416 在刷新直链后仍同字节被拒，才是单链字节限额；
+// 403/429/不认 Range 是拦截/限流，保留半截稍后重试，不换链从 0 下。
+if (kind === "range") throw limitError(completed, total);
+const err: any = e instanceof Error ? e : new Error(String(e));
+err.httpStatus = lastStatus;
+err.kind = kind;
+if (kind === "range-ignored") err.rangeIgnored = true;
+throw err;
 }
-        // 段被拒/短读：刷新直链重试该段剩余部分；无刷新能力则同链重试。
-if (opts.refreshUrl) {
+// 退避：限流认 Retry-After，其余指数退避。立即重试是触发拦截的
+// 常见原因，尤其 429 后还刷链调解析接口会把限流打成封禁。
+if (adaptiveSeg && (kind === "ratelimit" || kind === "auth"))
+segSize = nextSegmentSize(segSize, 0, kind);
+const retryAfter = Number(e && e.retryAfter) || 0;
+const waitMs = retryAfter > 0 ?
+downloadBackoffMs(noProgressFails || 1, retryAfter) :
+backoffWithJitter(downloadBackoffMs(noProgressFails || 1), Math.random());
+diag("PikPak 分段失败（" + kind + "），" + Math.round(waitMs / 1000) +
+" 秒后从 " + completed + " 字节续。");
+await sleep(waitMs);
+if (token.cancelled) throw new Error("已取消缓存。");
+// 刷新直链只对过期/范围类立刻做；限流不刷（解析接口同样被限），
+// 瞬时故障第二次无进展失败才刷，减少解析接口调用。
+const wantRefresh = kind === "auth" || kind === "range" ||
+kind === "range-ignored" || (kind === "transient" && noProgressFails >= 2);
+if (wantRefresh && opts.refreshUrl) {
 try {
 const fresh = await opts.refreshUrl();
 if (fresh) {
 url = fresh;
+urlIssuedAt = Date.now();
 diag("PikPak 分段已刷新直链，重试 " + completed + " 字节起的剩余段。");
 }
 } catch (e2) {}
@@ -266,7 +428,6 @@ diag("PikPak 分段已刷新直链，重试 " + completed + " 字节起的剩余
         // 下一轮按对齐后的 completed 重算段范围（同段剩余）。
 seg.start = completed;
         // seg.end 不变：仍以原段终点为界，避免段越拉越大。
-if (!progressed && attempt >= maxAttempts) throw limitError(completed, total);
 }
 }
 }
@@ -649,7 +810,8 @@ container: string } | { error: string; preview?: boolean } | null;
 async function remuxTsIfNeeded(path: string, container: string,
 diag: (text: string) => void,
 onPhase?: (phase: PikPakCachePhase) => void,
-expectedDuration = 0): Promise<RemuxOutcome> {
+expectedDuration = 0,
+onRemuxProgress?: (fraction: number) => void): Promise<RemuxOutcome> {
 if (container !== "ts") return null;
 if (onPhase) onPhase("remuxing");
 diag("PikPak 缓存是 MPEG-TS 容器，换封装 MP4 后播放。");
@@ -672,8 +834,27 @@ await removeQuiet(productPath + ".samples.tmp");
 return { path: productPath, size, duration: product.duration || 0,
 container: "ts-remux3" };
 };
+// 进度轮询：Python 侧写 .remux.progress（百分比），大文件封装
+// 分钟级，界面显示真实百分比而不是停在下载 100% 像卡死。
+let progTimer: any = null;
+if (onRemuxProgress) {
+const progPath = path + ".remux.mp4.remux.progress";
+let lastPct = -1;
+progTimer = setInterval(async () => {
 try {
-const r = await remuxTsCache(path, await pikpakCacheDir());
+const text = await G.FileManager.readAsString(progPath);
+const pct = Number(String(text || "").trim());
+if (isFinite(pct) && pct !== lastPct && pct >= 0 && pct <= 100) {
+lastPct = pct;
+onRemuxProgress(pct / 100);
+}
+} catch (e) {}
+}, 1000);
+}
+try {
+const srcSize = await pikpakActualFileSize(path).catch(() => 0);
+const r = await remuxTsCache(path, await pikpakCacheDir(), srcSize);
+if (progTimer) clearInterval(progTimer);
 if (r && r.ok && r.path && Number(r.size) > 0) {
 const product = await verifyPikPakCacheFile(r.path, "cache.mp4",
 Number(r.size), expectedDuration);
@@ -700,6 +881,7 @@ if (adopted) return adopted;
 diag("PikPak TS 换封装失败：" + reason + "，保留 TS 缓存不重下。");
 return { error: reason };
 } catch (e) {
+if (progTimer) clearInterval(progTimer);
 const reason = String((e as any)?.message || e);
 const adopted = await adoptProduct();
 if (adopted) return adopted;
@@ -793,7 +975,7 @@ const needsSeekFix = entry.container === "ts-remux" ||
 if (needsSeekFix) {
 try {
 diag("PikPak 缓存 seek 布局修复开始：" + (entry.name || fileName));
-const fixed = await repairMp4Seek(entry.path, await pikpakCacheDir());
+const fixed = await repairMp4Seek(entry.path, await pikpakCacheDir(), entry.size || 0);
 if (fixed && fixed.ok && Number(fixed.size) > 0) {
 const next = { ...entry, size: Number(fixed.size), container: "ts-remux3" };
 savePikPakCacheIndex(upsertPikPakCacheEntry(loadPikPakCacheIndex(), next));
@@ -860,7 +1042,7 @@ onProgress(managerBytes, managerTotal, managerFraction);
 let polling = true;
 const poll = (async () => {
 while (polling) {
-await new Promise((r) => setTimeout(r, 500));
+await new Promise((r) => setTimeout(r, 1000));
 if (!polling) break;
 try {
 const disk = (await fileExists(destination)) ?
@@ -940,7 +1122,11 @@ return String((resp.headers && resp.headers.get && resp.headers.get(name)) || ""
 const cr = parseContentRange(headerOf("content-range"));
 let total = cr && cr.total > 0 ? cr.total : 0;
 if (status === 416) return total;
-if (!(status >= 200 && status < 300)) return 0;
+if (!(status >= 200 && status < 300)) {
+diag("PikPak 直链预检被拒 HTTP " + status + "（" + classifyDownloadHttp(status) +
+"），不凭预检判死，下载阶段退避/刷新重试。");
+return 0;
+}
 if (!total && status === 200)
 total = Number(headerOf("content-length")) || Number(resp.expectedContentLength) || 0;
 let head = new Uint8Array(0);
@@ -978,6 +1164,15 @@ throw badHeadError(v.reason);
 diag("PikPak 直链预检：总大小 " + (total || "未知") + " 字节，文件头" + (v.reason ? "未知但放行（" + evidence + "）" : "正常") + "。");
 }
 return total;
+}
+// 缓存前探候选链总大小（Range 0-63 一发）：供限额预判，避免大文件
+// 久等下载到单链上限才失败。探不到返回 0（未知不判死）；坏头同样
+// 返回 0，下载阶段预检会快速换链，不在此提前判死整任务。
+export async function probePikPakCandidateTotal(
+url: string, fileName: string,
+diag: (text: string) => void): Promise<number> {
+try { return await probeRemoteHead(url, fileName, diag); }
+catch (e) { return 0; }
 }
 async function localHeadBad(path: string, fileName: string): Promise<boolean> {
 const fs = nodeFs();
@@ -1032,8 +1227,13 @@ err.http416 = true;
 err.servedTotal = cr && cr.total > 0 ? cr.total : 0;
 throw err;
 }
-if (!(status >= 200 && status < 300))
-throw new Error("下载失败（HTTP " + (status || "?") + "），直链可能已过期，返回重新打开。");
+if (!(status >= 200 && status < 300)) {
+const err: any = new Error("下载失败（HTTP " + (status || "?") + "）。");
+err.httpStatus = status;
+err.kind = classifyDownloadHttp(status);
+err.retryAfter = Number(headerOf("retry-after")) || 0;
+throw err;
+}
 if (resumeFrom > 0 && status === 206) {
 const cr = parseContentRange(headerOf("content-range"));
 if (cr && cr.start >= 0 && cr.start !== resumeFrom) {
@@ -1045,8 +1245,21 @@ throw err;
 }
 let completed = resumeFrom;
 if (resumeFrom > 0 && status === 200) {
-await removeCacheSiblings(destination);
-completed = 0;
+// 断点保住（重点）：服务端这次不认 Range 回整文件，绝不删半截
+// 从 0 重下。抛 rangeIgnored 让外层切小段 Range+刷新直链续，
+// 半截原样保留；分段也失败就报稍后重试，断点仍在。
+try {
+const st = resp.dataStream || resp.body;
+if (st && typeof st.getReader === "function") {
+const r = st.getReader();
+try { await r.cancel(); } catch (e) {}
+}
+} catch (e) {}
+const err: any = new Error("服务端不认续传 Range（回 HTTP 200），已保留断点。");
+err.rangeIgnored = true;
+err.kind = "range-ignored";
+err.httpStatus = 200;
+throw err;
 }
 const lengthHeader =
 resp.expectedContentLength != null
@@ -1065,19 +1278,55 @@ void reader.cancel();
 let headPending: Uint8Array[] = [];
 let headBytes = 0;
 let headChecked = completed > 0;
-const appendValue = async (value: any) => {
-if (resp.dataStream) {
-await FM.appendData(destination, value);
-completed += Number(value.length != null ? value.length : value.byteLength || 0);
-} else {
-const bytes = chunkBytes(value) || new Uint8Array(value);
-await FM.appendData(destination, G.Data.fromUint8Array(bytes));
-completed += bytes.length;
+// 写合并 4MB：逐 chunk 跨桥 appendData 压吞吐且速度抖动。
+let pending: Uint8Array[] = [];
+let pendingBytes = 0;
+const flushPending = async () => {
+if (!pendingBytes) return;
+let merged: Uint8Array;
+if (pending.length === 1) merged = pending[0];
+else {
+merged = new Uint8Array(pendingBytes);
+let off = 0;
+for (const b of pending) { merged.set(b, off); off += b.length; }
 }
+pending = [];
+const n = pendingBytes;
+pendingBytes = 0;
+await FM.appendData(destination, G.Data.fromUint8Array(merged));
+completed += n;
+onProgress(completed, total, null);
+};
+let slowWindowAt = Date.now();
+let slowWindowBytes = completed;
+const appendValue = async (value: any) => {
+const bytes = chunkBytes(value) || new Uint8Array(value);
+pending.push(bytes);
+pendingBytes += bytes.length;
+if (pendingBytes >= 4 * 1024 * 1024) await flushPending();
 };
 for (;;) {
-if (token.cancelled) throw new Error("已取消缓存。");
-const chunk = await reader.read();
+if (token.cancelled) { await flushPending(); throw new Error("已取消缓存。"); }
+let stallTimer: any = null;
+let chunk: any;
+try {
+chunk = await Promise.race([
+reader.read(),
+new Promise((_, reject) => {
+stallTimer = setTimeout(() => {
+try { void reader.cancel(); } catch (e) {}
+const err: any = new Error("整段下载停滞（45 秒无数据）。");
+err.stalled = true;
+reject(err);
+}, 45000);
+}),
+]);
+} catch (e) {
+await flushPending();
+throw e;
+} finally {
+if (stallTimer) clearTimeout(stallTimer);
+}
 if (chunk.done) break;
 const value = chunk.value;
 if (value == null) continue;
@@ -1107,7 +1356,20 @@ continue;
 headChecked = true;
 }
 await appendValue(value);
-onProgress(completed, total, null);
+// 进度只在写合并冲刷时上报：逐 chunk 上报触发界面计算拖卡脚本。
+// 慢滴看门狗（同分段引擎）：60 秒均速低于 32KB/s 抛停滞，
+// 外层切分段刷新直链续，不让近零速连接拖到直链过期报错。
+if (Date.now() - slowWindowAt >= 60000) {
+if (completed + pendingBytes - slowWindowBytes < 32 * 1024 * 60) {
+await flushPending();
+try { void reader.cancel(); } catch (e) {}
+const err: any = new Error("整段下载过慢（60 秒均速低于 32KB/s）。");
+err.stalled = true;
+throw err;
+}
+slowWindowAt = Date.now();
+slowWindowBytes = completed + pendingBytes;
+}
 }
 if (!headChecked && headPending.length) {
 const head = new Uint8Array(headBytes);
@@ -1115,9 +1377,10 @@ let off = 0;
 for (const b of headPending) { head.set(b, off); off += b.length; }
 assertHead(fileName, head);
 for (const b of headPending)
-await appendValue(resp.dataStream ? G.Data.fromUint8Array(b) : b);
+await appendValue(b);
 onProgress(completed, total, null);
 }
+await flushPending();
 return completed;
 }
 const CAP = 300 * 1024 * 1024;
@@ -1322,6 +1585,12 @@ if (alreadyFull) {
 expected = knownExpected;
 diag("PikPak 本地已下满（" + localActual + "/" + expected +
 " 字节），续传只校验/转封装，不探活不重下。");
+} else if (knownExpected > 0 && localActual > 0 && localActual < knownExpected) {
+// 断点续传且总大小已知：跳过预检请求。预检每次续传都多打一发
+// Range，限流时先被预检触发拦截；预检总大小漂移还会把半截误判
+// 成超预期整组删除从 0 下。认登记预期，Range 响应再对账。
+expected = knownExpected;
+diag("PikPak 断点续传跳过预检：" + localActual + "/" + expected + " 字节。");
 } else {
 const servedTotal = await probeRemoteHead(opts.url, opts.fileName, diag);
 if (servedTotal > 0) expected = servedTotal;
@@ -1384,9 +1653,19 @@ let lastCompleted = resumeFrom;
 // 下载响应报的总大小（流式 content-length+续传起点 / 管理器 total）
 // 是权威总大小来源之一：探活拿不到时靠它判下满，绝不凭流结束判完成。
 let reportedTotal = 0;
+let lastReportAt = 0;
 const report = (completed: number, total: number | null, fraction: number | null) => {
 if (total && total > reportedTotal) reportedTotal = total;
 if (!alive()) return;
+// 进度上报节流：逐 chunk 上报触发界面层计算/持久化排队，大文件
+// 高频回调本身拖慢下载。250ms 合并一次，完成时必报。
+const nowMs = Date.now();
+const isFinal = total != null && total > 0 && completed >= total;
+if (!isFinal && nowMs - lastReportAt < 250) {
+lastCompleted = monotonicCacheProgress(lastCompleted, completed);
+return;
+}
+lastReportAt = nowMs;
 // 进度字节只进不退：管理器失败切流式、直链刷新等回退值不显示回 0。
 lastCompleted = monotonicCacheProgress(lastCompleted, completed);
 const totalBytes = expected > 0 ? expected : total;
@@ -1427,7 +1706,9 @@ if (!verdict.ok) return null;
 diag("PikPak 缓存结构：容器 " + (verdict.container || "未知") + "，时长 " + (verdict.duration ? Math.round(verdict.duration) + " 秒" : "未知") +
 "，轨道 " + ((verdict.tracks || []).map((t) => (t.handler || "?") + ":" + (t.codec || "?")).join("/") || "未知") + "。");
 const remuxed = await remuxTsIfNeeded(destination, verdict.container, diag, phase,
-opts.expectedDuration || 0);
+opts.expectedDuration || 0,
+(f) => opts.onProgress({ fraction: f, completedBytes: lastCompleted,
+totalBytes: expected || total, resumedBytes: resumeFrom }));
 if (verdict.container === "ts" && !(remuxed && remuxed.path)) {
 await registerPartial("ts");
 throw remuxError(remuxed);
@@ -1450,7 +1731,7 @@ let segmentedTried = false;
 const limitMessage = (stallByte: number): string =>
 "缓存停在 " + stallByte + " 字节处，分段下载也被服务端拒绝，疑似网盘单链字节限额/授权范围限制" +
 (opts.chainQuality === "transcoded"
-? "（当前已是转码链）。可稍后重试，或换一个分享链接再缓存。"
+? "（转码链）。断点已保留。"
 : "（原画链）。");
   // 分段模式：从实际落盘大小逐段续。成功返回 true；单链限额抛带提示的错。
 const trySegmented = async (fromActual: number): Promise<boolean> => {
@@ -1481,6 +1762,13 @@ await invalidate();
 throw e;
 }
 await registerPartial();
+if (e && (e.rangeIgnored || e.kind === "auth" || e.kind === "ratelimit")) {
+// 拦截/限流/不认 Range：断点保留，不换链、不从 0 下。
+const err: any = e;
+err.message = String(err.message || e) +
+" 断点已保留，稍后点续传从断点继续，不会从头下载。";
+throw err;
+}
 if (e && e.singleLinkLimit) {
 const err: any = new Error(limitMessage(Number(e.stallByte) || fromActual));
 err.singleLinkLimit = true;
@@ -1497,6 +1785,8 @@ throw e;
 await registerPartialEarly();
 try {
 phase("downloading");
+// 大文件也先走原生管理器/整段单连接：162 直走 JS 分段逐段请求
+// 实测更慢且占 JS 线程拖卡脚本。分段只作停滞/中断/限额时的兜底续传。
 await withStallWatch(
 async () => {
 const DM = G.DownloadManager;
@@ -1508,6 +1798,8 @@ await downloadViaManager(DM, url, destination, report, opts.token);
 } catch (e) {
 if (opts.token.cancelled) throw new Error("已取消缓存。");
 if (e && e.stalled) throw e;
+diag("PikPak 下载管理器失败（" + String((e && e.message) || e) +
+"），按落盘大小流式续传，不从 0 重来。");
             // 下载管理器失败但已落盘一部分：按实际大小流式续传，不整段重来。
 const partial = (await fileExists(destination))
 ? await pikpakActualFileSize(destination)
@@ -1546,7 +1838,10 @@ throw e;
   // 整段下载"完成"但不完整，且精确停在某字节：分段从停滞点续。
 if (!expected && reportedTotal > 0) expected = reportedTotal;
 const sizeNow = await registerPartial();
-if (e && (e.http416 || e.rangeMismatch)) {
+if (e && e.rangeIgnored) {
+diag("PikPak 续传不认 Range，断点 " + sizeNow + " 字节保留，切分段续。");
+if (!(await trySegmented(sizeNow))) throw e;
+} else if (e && (e.http416 || e.rangeMismatch)) {
 const plan = plan416Recovery(sizeNow, Number(e.servedTotal) || 0);
 diag(
 "PikPak 续传 416：本地实际 " + sizeNow + " 字节，服务端总大小 " +
@@ -1571,6 +1866,15 @@ if (!(await trySegmented(sizeNow))) throw e;
       // 网络中断等中途失败：分段模式逐段续，每段可刷新直链。
 diag("PikPak 整段下载中断于 " + sizeNow + " 字节，转分段下载续。");
 if (!(await trySegmented(sizeNow))) throw e;
+} else if (!opts.retried && e && (e.httpStatus || e.kind)) {
+// 起步就被拒（403/429/5xx，半截为 0 或总大小未知）：此前直接
+// 报错让用户手动重开。退避后刷新直链重试一次，半截原样保留。
+const waitMs = downloadBackoffMs(2, Number(e.retryAfter) || 0);
+diag("PikPak 起步失败 HTTP " + (e.httpStatus || "?") + "（" + (e.kind || "") +
+"），" + Math.round(waitMs / 1000) + " 秒后刷新直链重试，断点 " + sizeNow + " 字节保留。");
+await new Promise((r) => setTimeout(r, waitMs));
+if (!alive() || opts.token.cancelled) throw staleError();
+return retryFresh();
 } else {
 throw e;
 }
@@ -1621,16 +1925,18 @@ for (const e of list) {
 // 此刻校验不过或路径暂时不存在都不代表缓存失效。
 if (isProtectedCacheName(e.path)) { alive.push(e); continue; }
 if (!(await fileExists(e.path))) { dropped.push(e); continue; }
-if (e.complete) {
-try {
-const v = await verifyPikPakCacheFile(e.path, e.name, (e.container === "ts-remux" || e.container === "ts-remux3") ? e.size : e.expected || 0, e.duration || 0);
-if (!v.ok) { dropped.push(e); continue; }
-} catch (err) {}
-}
+// 统计只查存在性：此前每次 bumpCache 都逐个校验全部完整缓存
+// （走 Python 桥串行队列），缓存越多脚本越卡。完整性在播放/续传
+// 入口校验，不在统计路径重复验。
 alive.push(e);
 }
 if (dropped.length) {
-savePikPakCacheIndex(alive);
+// 写回前重读索引合并：统计 await 期间下载完成新登记的条目不在
+// alive 快照里，整表写回会把刚登记的完整条目抹掉。只删快照里
+// 确认文件已没的 key，其余（含期间新增）原样保留。
+const droppedKeys = new Set(dropped.map((e) => e.key));
+const merged = loadPikPakCacheIndex().filter((e) => !droppedKeys.has(e.key));
+savePikPakCacheIndex(merged);
 // 失效条目整组删（封面/兄弟文件），不只删登记路径留残骸。
 await removeCacheEntryFiles(dropped, alive, true);
 }

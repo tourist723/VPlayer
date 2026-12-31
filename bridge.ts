@@ -45,6 +45,11 @@ return 'protocol'
 export type CallResult={data:any,logs:string}
 // 记录每个源是否已被调用过（首次需编译 .py，给更长超时）。
 const calledSources=new Set<string>()
+// 源被删/被替换后忘掉调用记录：同名重新导入按首次调用给长超时，
+// 不拿旧源的「已调用」判据把新源首编压进复用预算。
+export function forgetCalledSource(file:string):void{
+if(file)calledSources.delete(file)
+}
 // 统一的网络配置：请求头 + 代理（三态：auto/direct/proxy）。
 type HttpCfg={ua?:string,referer?:string,proxyUrl?:string,proxyMode?:string,proxyPerSource?:Record<string,any>}
 function httpCfg():{ua:string,referer:string,proxyUrl:string,proxyMode:string,proxyPerSource:Record<string,any>,policyPath:string}{
@@ -68,14 +73,25 @@ return {ua:c.ua,referer:c.referer}
 // 「TS 换封装无返回」。所有宿主 Python 调用统一进串行队列，缓存
 // 校验/转封装/seek 修复优先于排队中的普通调用；队列等底层调用
 // 真正落定（不只等超时竞速），超时后迟到的旧调用不会与下一条串话。
-type HostJob={payload:string,timeoutMs:number,label:string,priority:boolean,tag?:string,
+// 数值优先级 + 老化：priority 数值越大越先跑（转封装/校验 100、详情/播放
+// 50、普通 0），排队每等 10 秒有效优先级 +10（封顶 +100），普通调用
+// 不会被优先流无限饿死。tag 带序号：cancelHostJobs(tag, uptoSeq) 作废
+// 序号 <= uptoSeq 的排队 job 并记水位，迟到入队的旧序号直接拒收。
+// 排队 deadline 与执行 timeout 分开：排队超 queueMs 还没轮到就拒收
+// （不占执行预算），执行超时仍按 timeoutMs 从真正开跑算。
+type HostJob={payload:string,timeoutMs:number,queueMs:number,label:string,
+priority:number,tag?:string,tagSeq:number,enqueuedAt:number,nonce:string,
 resolve:(v:string)=>void,reject:(e:any)=>void}
 const _hostQueue:HostJob[]=[]
 let _hostBusy=false
+const _tagCancelledThrough=new Map<string,number>()
+let _hostSeq=0
+function effectivePriority(j:HostJob,now:number):number{
+return j.priority+Math.min(100,Math.floor((now-j.enqueuedAt)/10000)*10)
+}
 // 转封装/修复进行中计数：全源搜索下一批开跑前等它落定（当前批走
 // 独立子进程可跑完），避免两边抢 CPU/内存把封装拖到无返回。
 let _remuxActive=0
-export function remuxBridgeActive():boolean{return _remuxActive>0}
 async function waitRemuxIdle(maxMs:number):Promise<void>{
 const t0=Date.now()
 while(_remuxActive>0&&Date.now()-t0<maxMs)
@@ -83,10 +99,22 @@ await new Promise(res=>setTimeout(res,250))
 }
 function pumpHostQueue():void{
 if(_hostBusy)return
-let idx=_hostQueue.findIndex(j=>j.priority)
-if(idx<0)idx=0
+const now=Date.now()
+// 排队 deadline 先清：等太久的 job 直接拒收，不再开跑占执行预算。
+for(let i=_hostQueue.length-1;i>=0;i--){
+const j=_hostQueue[i]
+if(now-j.enqueuedAt>j.queueMs){
+_hostQueue.splice(i,1)
+try{j.reject(new SourceError('timeout',j.label+'排队超过 '+
+String(Math.round(j.queueMs/1000))+' 秒未轮到执行'))}catch(e){}
+}
+}
+if(!_hostQueue.length)return
+let idx=0
+for(let i=1;i<_hostQueue.length;i++){
+if(effectivePriority(_hostQueue[i],now)>effectivePriority(_hostQueue[idx],now))idx=i
+}
 const job=_hostQueue.splice(idx,1)[0]
-if(!job)return
 _hostBusy=true
 let timer:any=null
 let settled=false
@@ -96,44 +124,89 @@ const r:any=await Python.runFile(Path.join(Script.directory,'runtime.py'),
 return String(r?.output??'')
 })()
 // 底层永不落定时队列不能永久堵死：超时后宽限 30 秒仍不落定就放行
-// 下一条（旧调用输出无 nonce 校验的普通调用靠串行，宽限已远超正常）。
+// 下一条。nonce 校验兜住迟到旧调用的串话（见下方 resolve 前校验）。
 const release=()=>{
 if(settled)return
 settled=true
 if(timer!==null)clearTimeout(timer)
 _hostBusy=false
-pumpHostQueue()
+try{pumpHostQueue()}catch(e){}
 }
 const grace=setTimeout(release,job.timeoutMs+30000)
-underlying.then(out=>{clearTimeout(grace);job.resolve(out);release()},
-err=>{clearTimeout(grace);job.reject(err);release()})
+underlying.then(out=>{
+try{
+clearTimeout(grace)
+// 全 payload nonce 校验：结果行 nonce 与本次不一致 = 拿到了别的
+// 调用的输出（共享 queryParameters 通道串话），按协议异常丢弃，
+// 绝不把别人的结果摊成这次的成败。
+const line=String(out??'').split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
+if(line&&job.nonce){
+let got=''
+try{got=String(JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))?.nonce??'')}catch(e){}
+if(got!==job.nonce)throw new SourceError('protocol',job.label+'返回串话（nonce 不符）')
+}
+job.resolve(out)
+}catch(e){try{job.reject(e)}catch(_e){}}
+finally{release()}
+},err=>{
+try{clearTimeout(grace);job.reject(err)}catch(e){}
+finally{release()}
+})
 timer=setTimeout(()=>{
-job.reject(new SourceError('timeout',job.label+'超过 '+
-String(Math.round(job.timeoutMs/1000))+' 秒未返回'))
+try{job.reject(new SourceError('timeout',job.label+'超过 '+
+String(Math.round(job.timeoutMs/1000))+' 秒未返回'))}catch(e){}
 },job.timeoutMs)
 }
+export type HostJobOpts={queueMs?:number,tagSeq?:number}
 export function runHostPython(payload:string,timeoutMs:number,
-label:string,priority=false,tag?:string):Promise<string>{
+label:string,priority:boolean|number=false,tag?:string,
+opts?:HostJobOpts):Promise<string>{
 return new Promise<string>((resolve,reject)=>{
-_hostQueue.push({payload,timeoutMs:Math.max(1000,timeoutMs),label,priority,tag,resolve,reject})
+const tagSeq=Math.max(0,Math.floor(Number(opts?.tagSeq)||0))
+if(tag&&tagSeq>0&&tagSeq<=(_tagCancelledThrough.get(tag)??0)){
+reject(new SourceError('protocol','已取消排队'));return
+}
+// 全 payload nonce：没有 nonce 的 payload 在这里统一注入，
+// 调用方不用各自记着带；已有 nonce（搜索批次/缓存操作）原样保留。
+let body=payload,nonce=''
+try{
+const parsed=JSON.parse(payload)
+if(parsed&&typeof parsed==='object'){
+nonce=String(parsed.nonce||'')
+if(!nonce){nonce='h'+String(Date.now())+'_'+String(++_hostSeq);parsed.nonce=nonce;body=JSON.stringify(parsed)}
+}
+}catch(e){}
+const execMs=Math.max(1000,timeoutMs)
+_hostQueue.push({payload:body,timeoutMs:execMs,
+queueMs:Math.max(1000,Math.floor(Number(opts?.queueMs)||execMs)),
+label,priority:priority===true?50:(Number(priority)||0),
+tag,tagSeq,enqueuedAt:Date.now(),nonce,resolve,reject})
 pumpHostQueue()
 })
 }
 // 作废仍在排队的同 tag job：详情超时/改点别的源后，僵尸 job 不再堵后续请求。
-// 正在运行的 job 不可抢占，只移除队列中的。
-export function cancelHostJobs(tag:string):number{
+// 正在运行的 job 不可抢占，只移除队列中的。uptoSeq 给了只作废序号
+// <= uptoSeq 的（新详情请求不被旧取消误伤），并记水位拒收迟到旧序号。
+export function cancelHostJobs(tag:string,uptoSeq?:number):number{
+const upto=uptoSeq==null?Number.MAX_SAFE_INTEGER:Math.max(0,Math.floor(uptoSeq))
+if(upto!==Number.MAX_SAFE_INTEGER)
+_tagCancelledThrough.set(tag,Math.max(_tagCancelledThrough.get(tag)??0,upto))
 let n=0
 for(let i=_hostQueue.length-1;i>=0;i--){
-if(_hostQueue[i].tag===tag){const j=_hostQueue.splice(i,1)[0];n++;j.reject(new SourceError('protocol','已取消排队'))}
+const j=_hostQueue[i]
+if(j.tag===tag&&j.tagSeq<=upto){_hostQueue.splice(i,1);n++;
+try{j.reject(new SourceError('protocol','已取消排队'))}catch(e){}}
 }
 return n
 }
-function parseBridgeResult(output:string,label:string):any{
+function parseBridgeResult(output:string,label:string,nonce?:string):any{
 const line=String(output??'').split('\n').find(l=>l.indexOf('VH_RESULT=')>=0)
 if(!line)throw new SourceError('protocol',label+'无返回')
 let out:any
 try{out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))}
 catch(e){throw new SourceError('protocol',label+'结果无法解析：'+String(e))}
+if(nonce&&String(out?.nonce??'')!==nonce)
+throw new SourceError('protocol',label+'返回串话（nonce 不符）')
 if(!out||out.ok!==true)
 throw new SourceError(classify(String(out?.error??'')),String(out?.error??label+'失败'))
 return out
@@ -529,15 +602,15 @@ if(viaShell&&'killed' in viaShell)
 throw new SourceError('timeout',label+'超时')
 if(viaShell&&'out' in viaShell){
 const out=parseBridgeResult(viaShell.out,label)
-if(out.nonce&&out.nonce!==nonce)
-throw new SourceError('protocol',label+'返回串话')
+if(String(out.nonce??'')!==nonce)
+throw new SourceError('protocol',label+'返回串话（nonce 不符）')
 return out.data
 }
 // 子进程不可用/授权失效：换宿主串行队列重建一次。
 for(let attempt=0;attempt<2;attempt++){
 try{
 const out=parseBridgeResult(
-await runHostPython(payload,timeoutMs,label,true),label)
+await runHostPython(payload,timeoutMs,label,100),label,nonce)
 return out.data
 }catch(e){
 const kind=(e as SourceError)?.kind
@@ -551,13 +624,21 @@ throw new SourceError('protocol',label+'无返回')
 export async function verifyCacheFile(path:string,allowDir:string):Promise<{size:number,headHex:string,hasMoov:boolean,hasFtyp:boolean,duration?:number,codecs?:string[],tracks?:any[],container?:string}>{
 return cacheBridgeOp('verifyCacheFile',[path],allowDir,'缓存校验',15000)
 }
-export async function remuxTsCache(path:string,allowDir:string):Promise<{ok:boolean,path?:string,size?:number,duration?:number,codecs?:string[],width?:number,height?:number,videoFrames?:number,videoDuration?:number,audioDuration?:number,error?:string}>{
-return cacheBridgeOp('remuxTsCache',[path],allowDir,'TS 换封装',180000)
+// 转封装超时按文件大小缩放：固定 180 秒对 GB 级大文件必然超时杀进程，
+// 表现为封装失败/桥无返回。基础 180 秒 + 每 256MB 加 120 秒，封顶 30 分钟。
+export function remuxTimeoutMs(sizeBytes:number):number{
+const mb=Math.max(0,Number(sizeBytes)||0)/1048576
+return Math.min(1800000,180000+Math.ceil(mb/256)*120000)
 }
-export async function repairMp4Seek(path:string,allowDir:string):Promise<{ok:boolean,size?:number,error?:string}>{
-return cacheBridgeOp('repairMp4Seek',[path],allowDir,'seek 修复',180000)
+export async function remuxTsCache(path:string,allowDir:string,sizeBytes=0):Promise<{ok:boolean,path?:string,size?:number,duration?:number,codecs?:string[],width?:number,height?:number,videoFrames?:number,videoDuration?:number,audioDuration?:number,error?:string}>{
+return cacheBridgeOp('remuxTsCache',[path],allowDir,'TS 换封装',remuxTimeoutMs(sizeBytes))
 }
-export async function call(source:Source,operation:string,args:any[]=[]):Promise<CallResult>{
+export async function repairMp4Seek(path:string,allowDir:string,sizeBytes=0):Promise<{ok:boolean,size?:number,error?:string}>{
+return cacheBridgeOp('repairMp4Seek',[path],allowDir,'seek 修复',remuxTimeoutMs(sizeBytes))
+}
+let _detailTagSeq=0
+export function nextDetailTagSeq():number{return ++_detailTagSeq}
+export async function call(source:Source,operation:string,args:any[]=[],tagSeq=0):Promise<CallResult>{
 const payload=JSON.stringify({allowDirs:[srcDir()],sourcePath:sourcePath(source.file),operation,args,http:httpCfg()})
 const isFirst=!calledSources.has(source.file)
 const TIMEOUT=isFirst?TIMEOUT_FIRST:TIMEOUT_REUSE
@@ -572,7 +653,7 @@ const left=TIMEOUT-(Date.now()-t0)
 if(left<=1000)break
 // 详情/播放是用户正等着的请求：排在已排队的搜索批次前面，
 // 否则连通源的选集会被搜索批次堵到超时、误报获取不到。
-const output=await runHostPython(payload,left,'Python',operation==='detail'||operation==='play',operation==='detail'?'detail':undefined)
+const output=await runHostPython(payload,left,'Python',operation==='detail'||operation==='play'?50:0,operation==='detail'?'detail':undefined,{queueMs:20000,tagSeq})
 r={output}
 line=output.split('\n').find((l:string)=>l.indexOf('VH_RESULT=')>=0)
 if(line)break
@@ -587,6 +668,12 @@ let out:any
 try{out=JSON.parse(line.slice(line.indexOf('VH_RESULT=')+10))}catch(e){throw new SourceError('protocol','结果行无法解析：'+String(e))}
 if(!out||out.ok!==true)throw new SourceError(classify(String(out?.error??'')),String(out?.error??'未知错误'))
 calledSources.add(source.file)
+// 封顶防无界增长：源库几百个，超 2000 淘汰最旧记录（下次按首次给长超时，无害）。
+while(calledSources.size>2000){
+const oldest=calledSources.keys().next().value
+if(oldest==null)break
+calledSources.delete(oldest)
+}
  // Scripting 的 Python 桥返回的对象可能被运行时冻结（readonly），
  // JS 层对嵌套结构赋值会抛「Attempted to assign to readonly property」。
  // 在 bridge 层就深拷贝成普通 JS 对象。

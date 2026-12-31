@@ -1,5 +1,5 @@
 // 视频备份离线校验：导出→导入往返不丢源。夹具全用 example 域名。
-import {buildVideoBackup, isVideoBackup, videoBackupEntries, planVideoBackupFiles, buildBackup, buildModuleBackup, parseBackup, backupCounts, mergeSiteList, mergeLivePlaylists, mergePikpakFavs, mergeByKey, mergeMusicData, remapBackupSourceRefs, BACKUP_VERSION, fingerprint, livePlaylistIdentity, liveFavKey, parseLiveFavKey, isLiveFav, migrateLiveFavs, mergeLiveFavs, toggleLiveFav, validateRestoreBackup, planRestore, snapshotRestoreState, rollbackRestorePlan, registerVpShutdown, runVpShutdown} from '../share.ts'
+import {buildVideoBackup, isVideoBackup, videoBackupEntries, planVideoBackupFiles, buildBackup, buildModuleBackup, parseBackup, backupCounts, mergeSiteList, mergeLivePlaylists, mergePikpakFavs, mergeByKey, mergeMusicData, remapBackupSourceRefs, BACKUP_VERSION, fingerprint, livePlaylistIdentity, liveFavKey, parseLiveFavKey, isLiveFav, migrateLiveFavs, mergeLiveFavs, toggleLiveFav, validateRestoreBackup, planRestore, snapshotRestoreState, rollbackRestorePlan, registerVpShutdown, runVpShutdown, sanitizeDiagText} from '../share.ts'
 import {expandCmsSources} from '../cms.ts'
 const checks=[]
 const check=(name,fn)=>{try{fn();checks.push([name,true,''])}catch(e){checks.push([name,false,e.message])}}
@@ -86,12 +86,13 @@ check('一键备份往返：源/源链接/直播/网盘收藏不丢且剥直链'
   siteFavs:[{site:'https://a.example.com',name:'甲站'}],siteImported:[{site:'https://b.example.com',name:'乙站'}],
   livePlaylists:[{name:'直播甲',source:'https://c.example.com/live.m3u',channels:[{name:'频道1',group:'央视',logo:'',lines:[{url:'https://c.example.com/1.m3u8',headers:{Cookie:'x'}}]}]}],
   liveFavs:['央视|频道1'],
-  pikpakFavs:[{type:'share',title:'分享甲',shareId:'s1',parentId:'',passCode:'1234',url:'https://mypikpak.com/s/s1',web_content_link:'https://d.example.com/direct'}]},
+  pikpakFavs:[{type:'share',title:'分享甲',shareId:'s1',parentId:'',passCode:'1234',pinned:true,pinnedAt:7,url:'https://mypikpak.com/s/s1',web_content_link:'https://d.example.com/direct'}]},
   '2026-01-01','1.0.5')
  const back=parseBackup(JSON.parse(JSON.stringify(b)))
  must(back&&back.sources.length===1&&back.sources[0].body.includes('class Spider'),'源文件丢失')
  const c=backupCounts(back)
  must(c.siteFavs===1&&c.siteImported===1&&c.live===1&&c.liveChannels===1&&c.pikpakFavs===1,'计数不对 '+JSON.stringify(c))
+ must(back.pikpakFavs[0].pinned===true&&back.pikpakFavs[0].pinnedAt===7,'网盘收藏置顶应进备份')
  must(!JSON.stringify(back).includes('web_content_link')&&!JSON.stringify(back).includes('Cookie'),'直链/请求头不应进备份')
  must(parseBackup({sources:[]})===null,'非备份不应误判')
 })
@@ -393,7 +394,7 @@ check('关闭清理注册表：全部执行、异常隔离、只跑一次',()=>{
  registerVpShutdown(()=>{n+=10})
  off()
  must(runVpShutdown()===2&&n===10,'注册表应注销、隔离异常并执行其余清理')
- must(runVpShutdown()===0&&n===10,'注册表第二次运行不得重复清理')
+ must(runVpShutdown()===2&&n===20,'注册表不清空：同上下文重开 handler 须可再跑（幂等）')
 })
 check('小窗还原路线已撤除：share 无句柄导出',()=>{
  must(!registerVpShutdown.toString().includes('Restore'),'不得残留还原句柄')
@@ -405,6 +406,11 @@ check('小窗还原路线已撤除：share 无句柄导出',()=>{
  runVpShutdown()
  checks.push(['runVpShutdown 同步清理不等待',order.join(',')==='slow,fast',order.join(',')])
 }
+check('诊断日志去敏：链接/凭据/标识抹掉，字节状态保留',()=>{
+ const out=sanitizeDiagText('[缓存] 链=转码 852p 字节=364066439/576000000 状态=416 https://x.example.com/a?token=abc123 pass_code=zz share_id=S12345678901234567890')
+ must(!out.includes('example.com')&&!out.includes('abc123')&&!out.includes('zz'),'链接凭据应抹掉: '+out)
+ must(out.includes('364066439')&&out.includes('416')&&out.includes('852p'),'字节状态链应保留: '+out)
+})
 let failed=0
 for(const [name,ok,err] of checks){if(ok)console.log(`PASS ${name}`);else{failed++;console.log(`FAIL ${name}  -> ${err}`)}}
 console.log(`\n${checks.length-failed}/${checks.length} 通过`)
